@@ -36,3 +36,7 @@ www/motion.md
 
 # Generated at build time by www/scripts/gzip-meshes.js
 www/static/mesh/*.obj.gz
+
+# Playwright output
+www/test-results/
+www/playwright-report/

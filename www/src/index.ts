@@ -12,6 +12,7 @@ import "./reset";
 import { renderExplorer } from "./explorer";
 import { renderFileBar } from "./filebar";
 import { setupDownload } from "./download";
+import { setupUpload } from "./upload";
 import { getSimulator } from "./sim";
 import { setupDevTools } from "./devTools";
 import { createSerialMonitorPanel, setupResize } from "chimpanzee-ui";
@@ -31,6 +32,7 @@ if (DEV_TOOLS) {
   setupDevTools();
 }
 openFile(inoFileName());
+setupUpload();
 setupDownload();
 
 document

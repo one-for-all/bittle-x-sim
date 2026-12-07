@@ -5,7 +5,7 @@ import motion_h from "./assets/motion.h";
 import walk_h from "./assets/walk.h";
 import turn_h from "./assets/turn.h";
 
-type FileEntry = {
+export type FileEntry = {
   content: string;
   language: string;
   scrollTop?: number; // Added for scroll position
@@ -35,6 +35,12 @@ export function resetFiles() {
       language: "cpp",
     },
   };
+  currentFile = ""; // set to empty current file so editor will reset on open
+}
+
+// Swap in a whole project, e.g. one the user uploaded
+export function replaceFiles(newFiles: Record<string, FileEntry>) {
+  files = newFiles;
   currentFile = ""; // set to empty current file so editor will reset on open
 }
 

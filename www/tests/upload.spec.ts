@@ -1,0 +1,120 @@
+import { test, expect, Page } from "@playwright/test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+// The "Upload Project" button (src/upload.ts). Playwright hands the folder
+// straight to the page's folder input, which is what macOS's folder dialog
+// does; only the dialog itself is skipped.
+
+const OPENCAT = path.resolve(__dirname, "../../OpenCatEsp32");
+const GREETING = "Hello from uploaded folder!";
+// The file types upload.ts loads
+const LOADED = /\.(ino|h|hpp|c|cpp|md|txt|properties)$/i;
+
+let tmp: string;
+test.beforeAll(() => {
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bittle-upload-"));
+});
+test.afterAll(() => {
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+// Write a project folder: path inside the folder -> contents
+function makeFolder(name: string, files: Record<string, string | Buffer>) {
+  const dir = path.join(tmp, name);
+  for (const [file, contents] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), contents);
+  }
+  return dir;
+}
+
+// The OpenCatEsp32 sources, renamed and with a changed boot message, plus
+// files upload.ts must skip
+function makeTestBot() {
+  const files: Record<string, string | Buffer> = {};
+  const ino = fs.readFileSync(path.join(OPENCAT, "OpenCatEsp32.ino"), "utf8");
+  const changed = ino.replace('"Hello robot!"', JSON.stringify(GREETING));
+  expect(changed, "OpenCatEsp32.ino no longer prints \"Hello robot!\"").not.toBe(ino);
+  files["UploadTestBot.ino"] = changed;
+  for (const name of fs.readdirSync(path.join(OPENCAT, "src"), { recursive: true }) as string[]) {
+    const file = path.join(OPENCAT, "src", name);
+    if (fs.statSync(file).isFile() && !name.split(path.sep).some((p) => p.startsWith("."))) {
+      files[`src/${name.split(path.sep).join("/")}`] = fs.readFileSync(file);
+    }
+  }
+  const expected = Object.keys(files).filter((file) => LOADED.test(file));
+
+  // To be skipped
+  Object.assign(files, {
+    "build/UploadTestBot.ino.bin": Buffer.from([0, 1, 2, 3]),
+    "build/generated.h": "// build output",
+    ".DS_Store": "junk",
+    "src/.DS_Store": "junk",
+    ".git/HEAD.h": "junk",
+    "photo.png": Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+    "huge.h": "a".repeat(1024 * 1024 + 1),
+  });
+  return { dir: makeFolder("UploadTestBot", files), expected };
+}
+
+async function openSim(page: Page) {
+  await page.goto("/");
+  await expect(page.locator("#fileTabScroll .file-tab").first()).toBeVisible();
+}
+
+const tabNames = (page: Page) =>
+  page.locator("#fileTabScroll .file-tab span:last-child").allTextContents();
+
+async function upload(page: Page, dir: string) {
+  await page.locator("#uploadInput").setInputFiles(dir);
+}
+
+// Uploads that cannot compile are refused and leave the project as it was
+async function expectRefused(page: Page, dir: string, message: RegExp) {
+  const before = await tabNames(page);
+  const dialog = page.waitForEvent("dialog");
+  await upload(page, dir);
+  const alert = await dialog;
+  expect(alert.message()).toMatch(message);
+  await alert.accept();
+  expect(await tabNames(page)).toEqual(before);
+}
+
+test("Upload Project is the first sidebar button and opens a folder picker", async ({ page }) => {
+  await openSim(page);
+  const first = page.locator("#projectSidebar button").first();
+  await expect(first).toHaveAttribute("id", "uploadButton");
+  const chooser = page.waitForEvent("filechooser");
+  await first.click();
+  expect((await chooser).isMultiple()).toBe(true);
+  await expect(page.locator("#uploadInput")).toHaveAttribute("webkitdirectory", "");
+});
+
+test("a folder without exactly one .ino is refused", async ({ page }) => {
+  await openSim(page);
+  await expectRefused(page, makeFolder("NoIno", { "notes.md": "# hi" }), /no \.ino file/);
+  await expectRefused(
+    page,
+    makeFolder("TwoInos", { "a.ino": "", "examples/b.ino": "" }),
+    /2 \.ino files/,
+  );
+});
+
+test("an uploaded folder replaces the project, compiles and runs", async ({ page }) => {
+  const { dir, expected } = makeTestBot();
+  await openSim(page);
+  await upload(page, dir);
+
+  // The folder's sources, and nothing else, replaced the project
+  await expect(page.locator("#fileTabScroll .file-tab.active")).toHaveText(/UploadTestBot\.ino$/);
+  expect((await tabNames(page)).sort()).toEqual(expected.sort());
+
+  // It compiles on the local compile service and the simulator runs it
+  await page.locator("#runButton").click();
+  await expect(page.locator("#outputContent")).toContainText("Compile successful", {
+    timeout: 120_000,
+  });
+  await expect(page.locator("#serialMonitor")).toContainText(GREETING, { timeout: 30_000 });
+});
