@@ -28,6 +28,14 @@
                 font-family:
                     -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
             }
+            /* Project buttons wait while an uploaded folder loads (upload.ts) */
+            button:disabled {
+                opacity: 0.5;
+                cursor: not-allowed;
+            }
+            body.project-loading {
+                cursor: progress;
+            }
         </style>
     </head>
     <body>

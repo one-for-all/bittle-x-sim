@@ -44,9 +44,40 @@ function isSkipped(path: string): boolean {
   );
 }
 
+// What acts on the project, and so must wait while a folder loads: Compile
+// above all, which would otherwise build the project still on screen -- with
+// a big folder (Petoi's OpenCatEsp32 is about 2,000 files) that is seconds
+// in which nothing says the new one isn't there yet.
+const PROJECT_BUTTONS = ["runButton", "uploadButton", "downloadButton", "createProjectBtn"];
+
+// Disable those buttons until `done` settles, then put each back as it was
+// (Compile may already have been disabled by a compile in progress)
+async function whileLoading<T>(done: Promise<T>): Promise<T> {
+  const buttons = PROJECT_BUTTONS.map(
+    (id) => document.getElementById(id) as HTMLButtonElement | null,
+  ).filter((b): b is HTMLButtonElement => b !== null);
+  const before = buttons.map((b) => b.disabled);
+  const upload = document.getElementById("uploadButton");
+  const title = upload?.title;
+  buttons.forEach((b) => (b.disabled = true));
+  if (upload) upload.title = "Loading the folder...";
+  document.body.classList.add("project-loading");
+  try {
+    return await done;
+  } finally {
+    buttons.forEach((b, i) => (b.disabled = before[i]));
+    if (upload && title !== undefined) upload.title = title;
+    document.body.classList.remove("project-loading");
+  }
+}
+
 // Replace the current project with the files of an uploaded folder
 export async function loadProjectFolder(picked: Iterable<File>) {
-  const newFiles: Record<string, FileEntry> = {};
+  await whileLoading(readProjectFolder(picked));
+}
+
+async function readProjectFolder(picked: Iterable<File>) {
+  const wanted: { path: string; file: File; language: string }[] = [];
   let folder: string | null = null;
   for (const file of picked) {
     folder ??= (file.webkitRelativePath || "").split("/")[0] || null;
@@ -54,8 +85,14 @@ export async function loadProjectFolder(picked: Iterable<File>) {
     if (isSkipped(path)) continue;
     const language = languageOf(path);
     if (!language || file.size > MAX_FILE_BYTES) continue;
-    newFiles[path] = { content: await file.text(), language };
+    wanted.push({ path, file, language });
   }
+  // All at once rather than one after another
+  const contents = await Promise.all(wanted.map(({ file }) => file.text()));
+  const newFiles: Record<string, FileEntry> = {};
+  wanted.forEach(({ path, language }, i) => {
+    newFiles[path] = { content: contents[i], language };
+  });
 
   // Arduino's rules for which .ino is the sketch (see findMainIno)
   const found = findMainIno(Object.keys(newFiles), folder);

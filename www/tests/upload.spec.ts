@@ -164,3 +164,44 @@ for (const [host, service] of [
     expect(new URL(await posted).host).toBe(service);
   });
 }
+
+// A folder loads asynchronously, and Compile used to stay live meanwhile: a
+// click straight after choosing a big folder compiled the project still on
+// screen, with nothing to say so. Now the project buttons wait for the load,
+// so the click (which Playwright holds until the button is enabled) builds
+// the folder just chosen.
+test("Compile straight after an upload builds the uploaded project", async ({ page }) => {
+  const marker = "compiled the folder just uploaded";
+  const files: Record<string, string> = {
+    "BigBot.ino": `// ${marker}\nvoid setup() {}\nvoid loop() {}\n`,
+  };
+  for (let i = 0; i < 1500; i++) files[`src/part${i}.h`] = `// part ${i}\n${"//\n".repeat(200)}`;
+  const dir = makeFolder("BigBot", files);
+
+  await openSim(page);
+  const sketch = new Promise<string>((resolve) =>
+    page.route("**/compile", async (route) => {
+      resolve(route.request().postDataBuffer()?.toString("latin1") ?? "");
+      await route.abort();
+    }),
+  );
+  await upload(page, dir);
+  await page.locator("#runButton").click();
+  expect(await sketch).toContain(marker);
+  await expect(page.locator("#fileTabScroll .file-tab.active")).toHaveText(/BigBot\.ino$/);
+});
+
+// Every mesh robot.urdf names is shipped: a missing one is skipped without a
+// word, leaving that part undrawn (it was the nine servo shafts), and 404s
+// twice on every load (the .obj.gz, then the .obj).
+test("every mesh the robot uses loads", async ({ page }) => {
+  const missing: string[] = [];
+  page.on("response", (response) => {
+    if (response.url().includes("/mesh/") && response.status() >= 400) {
+      missing.push(`${response.status()} ${new URL(response.url()).pathname}`);
+    }
+  });
+  await openSim(page);
+  await expect(page.locator("#loading")).toBeHidden({ timeout: 60_000 });
+  expect(missing).toEqual([]);
+});
