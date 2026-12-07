@@ -39,6 +39,9 @@ export function initSimulator() {
 
 function setSimulator(sim: Simulator) {
   _simulator = sim;
+  // A test hook, used by nothing on the page: the end-to-end tests (www/tests)
+  // read the robot's joint angles through it, to see a skill move the legs
+  (window as any).bittleTestSimulator = sim;
 }
 
 export function getSimulator(): Simulator | null {
