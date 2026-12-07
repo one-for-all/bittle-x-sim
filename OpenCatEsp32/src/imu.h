@@ -521,13 +521,7 @@ void calibrateICM() {
 void icm42670Setup(bool calibrateQ = true) {
   PTLF("\nInitializing ICM42670...");
   icm.begin();
-  // Differs from the original firmware, which runs the gyro at +-250 dps. A flip or jump spins the body far faster than
-  // that, the gyro clips, and the Madgwick filter comes out of it tens of degrees off, converging back at only ~35
-  // deg/s. The original hid this by waiting, unbounded, after a behavior until the robot read level. Here that wait is
-  // bounded (reaction.h), which recovery from cases such as being propped up on its rear after a jump needs -- a robot
-  // that stays tilted never reads level, and the unbounded wait hung the firmware. Bounded, the wait would give up on
-  // the stale estimate and react to it (e.g. "dropped" after a front flip), so the range is raised to keep it right.
-  icm.init(200, 2, 2000);
+  icm.init(200, 2, 250);
   // Wait icm to start
   delay(10);
 
@@ -865,23 +859,7 @@ void getImuException() {
   // PTT(fabs(xyzReal[1] - previousXYZ[1]), '\t');
   // PTT(fabs(xyzReal[2] - previousXYZ[2]), '\t');
 
-  // Lying on its side, gravity is along y and z reads about 0 g. The flip test below wants z under -0.1 g, i.e.
-  // rolled past ~96 degrees, and pitch folds across +-180 as z's sign wobbles around 0, so a robot resting on its
-  // side reads as nothing (leaning belly-down) or as lifted, and never recovers. So read the side straight from the
-  // accelerometer, once it has stayed there long enough not to be a tumble passing through. ICM42670 only, whose
-  // xyzReal is GRAVITY per g.
-  const float SIDEWAYS_Y = 0.8 * GRAVITY;          // gravity mostly along y: within ~37 degrees of the side
-  const float SIDEWAYS_Z = 0.3 * GRAVITY;          // and little along z: within ~17 degrees of upright on the side
-  const unsigned long SIDEWAYS_HOLD = 500;         // ms
-  static unsigned long sidewaysSince = 0;          // 0: not on its side
-  bool sideways = !mpuQ && fabs(xyzReal[1]) > SIDEWAYS_Y && fabs(xyzReal[2]) < SIDEWAYS_Z;
-  if (!sideways)
-    sidewaysSince = 0;
-  else if (!sidewaysSince)
-    sidewaysSince = millis() | 1;  // never 0
-  if (sideways && millis() - sidewaysSince > SIDEWAYS_HOLD)
-    imuException = IMU_EXCEPTION_FLIPPED;
-  else if (fabs(ypr[2]) > 85) {  //  imuException = aaReal.z < 0;
+  if (fabs(ypr[2]) > 85) {  //  imuException = aaReal.z < 0;
     if (mpuQ) {  // MPU is faster in detecting instant acceleration which may lead to false positive
       if (xyzReal[2] < 1) {
         imuException = IMU_EXCEPTION_FLIPPED;  // flipped
