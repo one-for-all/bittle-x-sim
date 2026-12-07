@@ -17,7 +17,10 @@ import path from "node:path";
 // The upstream repository. Its working tree may hold local edits, so the
 // test takes the firmware as committed (`git archive HEAD`) and never touches
 // the working tree.
-const UPSTREAM = path.join(os.homedir(), "Developer/ape/robots/OpenCatEsp32");
+// Any clone of Petoi's repository will do, at whatever commit it is on:
+// UPSTREAM_REPO=<path> to test one other than the usual checkout
+const UPSTREAM =
+  process.env.UPSTREAM_REPO ?? path.join(os.homedir(), "Developer/ape/robots/OpenCatEsp32");
 
 // The BiBoard's servos, in the order the page's robot has its joints: the
 // head, then the eight leg joints. joint_q() leads with the body's floating
