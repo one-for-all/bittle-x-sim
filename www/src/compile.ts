@@ -5,14 +5,20 @@ import { currentFile, files, inoFileName, sketchInoFiles } from "./files";
 import { editor } from "./editor";
 
 // Build and Run the code
-// Served from localhost → use the local compile API container on :8091;
-// otherwise the hosted Cloud Run service
-const isLocalhost = ["localhost", "127.0.0.1", "[::1]"].includes(
-  location.hostname,
-);
-const url = isLocalhost
-  ? "http://localhost:8091"
-  : "https://esp32-compile-api-v2-0-12-452188812531.us-central1.run.app";
+// The compile service, by where the page is served from: localhost uses the
+// local compile API container on :8091, the staging site the staging service
+// (esp32-compiler's `build.sh --staging`), and anything else production.
+const STAGING_HOST = "bittle-x-sim-staging.pages.dev";
+function compileServiceUrl(hostname: string): string {
+  if (["localhost", "127.0.0.1", "[::1]"].includes(hostname)) {
+    return "http://localhost:8091";
+  }
+  if (hostname === STAGING_HOST) {
+    return "https://esp32-compile-api-v2-0-12-staging-452188812531.us-central1.run.app";
+  }
+  return "https://esp32-compile-api-v2-0-12-452188812531.us-central1.run.app";
+}
+const url = compileServiceUrl(location.hostname);
 
 document.getElementById("runButton").addEventListener("click", async () => {
   await compileCode();

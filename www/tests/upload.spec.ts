@@ -137,3 +137,30 @@ test("an uploaded folder replaces the project, compiles and runs", async ({ page
   });
   await expect(page.locator("#serialMonitor")).toContainText(GREETING, { timeout: 30_000 });
 });
+
+// Which compile service the page uses depends on where it is served from: the
+// built site, served under each host, records where Compile posts to.
+for (const [host, service] of [
+  ["bittle-x-sim-staging.pages.dev", "esp32-compile-api-v2-0-12-staging-452188812531.us-central1.run.app"],
+  ["bittlex-sim.petoi.com", "esp32-compile-api-v2-0-12-452188812531.us-central1.run.app"],
+]) {
+  test(`${host} compiles on ${service.split("-452")[0]}`, async ({ page }) => {
+    const docs = path.resolve(__dirname, "../../docs");
+    await page.route(`https://${host}/**`, async (route) => {
+      const file = new URL(route.request().url()).pathname.replace(/\/$/, "/index.html");
+      const local = path.join(docs, decodeURIComponent(file));
+      if (!fs.existsSync(local)) return route.fulfill({ status: 404 });
+      await route.fulfill({ path: local });
+    });
+    const posted = new Promise<string>((resolve) =>
+      page.route("**/compile", async (route) => {
+        resolve(route.request().url());
+        await route.abort();
+      }),
+    );
+    await page.goto(`https://${host}/`);
+    await expect(page.locator("#fileTabScroll .file-tab").first()).toBeVisible();
+    await page.locator("#runButton").click();
+    expect(new URL(await posted).host).toBe(service);
+  });
+}
