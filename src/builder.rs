@@ -16,7 +16,7 @@ use gorilla_physics::{
     collision::halfspace::HalfSpace,
     hybrid::static_body::{StaticBody, StaticCuboid},
 };
-use gibbon_electronics::servo::petoi_p1l::PetoiP1L;
+use crate::control::bittle_servo;
 use urdf_rs::Robot;
 
 #[cfg(any(target_arch = "wasm32", rust_analyzer))]
@@ -35,7 +35,7 @@ use {
 /// and flopped freely once the firmware detached them, where a real Bittle's
 /// legs are slowed by their gearboxes and stay put.
 fn driven_by_servo(joint: Joint) -> Joint {
-    let servo = PetoiP1L::new().params;
+    let servo = bittle_servo().params;
     joint
         .with_armature(servo.rotor_inertia)
         .with_dry_friction(servo.dry_friction)

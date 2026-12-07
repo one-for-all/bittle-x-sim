@@ -9,7 +9,7 @@ use esp32rs::{
 use gibbon_electronics::{
     SignalLevel::{HIGH, LOW},
     imu::icm42670::ICM42670,
-    servo::petoi_p1l::PetoiP1L,
+    servo::{PWMServoParams, petoi_p1l::PetoiP1L},
 };
 use gorilla_physics::{
     GRAVITY, PI,
@@ -26,13 +26,7 @@ pub mod servo_control;
 pub struct BittleXEsp32Controller {
     pub esp32: ESP32,
 
-    /// The head and leg servos. Bittle X drives every joint with Petoi's
-    /// P1L (`#define REGULAR P1L` and `KNEE P1L` for it in OpenCat.h), whose
-    /// gibbon-electronics model has the part's own stall torque and speed and
-    /// a rotor and gear friction, which `builder::driven_by_servo` puts on the
-    /// joints. It replaced esp32rs's PetoiP1S, which ran at twice the rated
-    /// speed and turned only the leg itself: a leg swung to a new command in a
-    /// few milliseconds, kicking the robot over in ordinary skills.
+    /// The P1L servos for the head and legs, in articulated-joint order.
     pub servos: [PetoiP1L; 9],
 
     /// The ICM-42670 on the BiBoard V1, AP_AD0 high (0x69), on `Wire`
@@ -43,6 +37,22 @@ pub struct BittleXEsp32Controller {
     imu_track: Option<ImuTrack>,
 
     uart_payload: VecDeque<u8>, // data pending to be fed into esp32 uart0
+}
+
+/// Effective drive for this rigid-link Bittle X model, calibrated against
+/// gaits, jumps, and flips. These are simulation parameters.
+pub(crate) fn bittle_servo() -> PetoiP1L {
+    let params = PWMServoParams::new(
+        500e-6,
+        2500e-6,
+        0.,
+        270_f64.to_radians(),
+        0.45,      // effective stall torque, N m
+        30.,       // no-load angular speed, rad/s
+        1.5625e-4, // motor inertia reflected at the output, kg m²
+        8e-3,      // gear friction, N m
+    );
+    PetoiP1L::with_params(params, 22.5_f64.to_radians())
 }
 
 /// The battery's pack voltage: a charged 2S Li-ion (7.4 V nominal, 8.4 V full).
@@ -237,7 +247,7 @@ impl BittleXEsp32Controller {
 
         Self {
             esp32,
-            servos: std::array::from_fn(|_| PetoiP1L::new()),
+            servos: std::array::from_fn(|_| bittle_servo()),
             imu,
             imu_track: None,
             uart_payload: VecDeque::new(),

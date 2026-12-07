@@ -521,7 +521,9 @@ void calibrateICM() {
 void icm42670Setup(bool calibrateQ = true) {
   PTLF("\nInitializing ICM42670...");
   icm.begin();
-  icm.init(200, 2, 250);
+  // Flips exceed 1,000 degrees per second. Avoid clipping the samples used
+  // by the attitude filter, which can otherwise report a fall after landing.
+  icm.init(200, 2, 2000);
   // Wait icm to start
   delay(10);
 
