@@ -316,28 +316,12 @@ impl ArticulatedController for BittleXEsp32Controller {
     }
 
     fn reboot_esp32(&mut self, app_bin: Vec<u8>, new_symbols: &str) {
-        // TODO: add reboot function to ESP32
         let mut symbols = self.esp32.symbols.clone();
         symbols.add(new_symbols);
 
-        let rom1_data: Vec<u8> = self.esp32.rom1_data.clone();
-        let rom0_data: Vec<u8> = self.esp32.rom0_data.clone();
-        let bootloader_data: Vec<u8> = self.esp32.bootloader_data.clone();
-        let partition_table_data: Vec<u8> = self.esp32.partition_table_data.clone();
-        let app_data: Vec<u8> = app_bin;
-
-        let mut esp32 = ESP32::new(
-            rom1_data,
-            rom0_data,
-            bootloader_data,
-            partition_table_data,
-            app_data,
-            symbols,
-        );
-        // The same parts, on the same board: only the chip was replaced.
-        wire_board(&mut esp32, &self.imu);
-
-        self.esp32 = esp32;
+        // An upload replaces the app and nothing else: the IMU and the
+        // battery stay wired, and NVS keeps what the last sketch stored.
+        self.esp32.reflash(app_bin, symbols);
         for servo in self.servos.iter_mut() {
             servo.reset();
         }
