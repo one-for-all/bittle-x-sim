@@ -9,8 +9,9 @@
 //! (`builder::tip_over`): @tip90 onto its left side, @tip-90 its right, @tip180
 //! its back. e.g. bittle-realtime 12 4.0:@tip180
 //! Env: QUIET=1 (totals only), UART=1 (print the console), NOCAN=1,
-//!      TRACE=1 (body attitude every half second), STATIC_DIR=<dir> (images
-//!      from there instead of www/static).
+//!      TRACE=1 (body attitude every half second; TRACE=<seconds> for another
+//!      period; JOINTS=1 adds the joint angles, UART_LIVE=1 the console as it
+//!      comes), SLOPE=<roll>,<pitch> (tilted ground, degrees), STATIC_DIR=<dir> (images from there instead of www/static).
 #![allow(dead_code, unused_imports)]
 
 #[path = "../../../../src/can.rs"]
@@ -60,12 +61,41 @@ fn main() {
         let can = can::build_beverage_can(&vector![0.2, 0.1, 0.]);
         state.add_articulated(can);
     }
-    state.add_halfspace(HalfSpace::new(Vector3::z_axis(), 0.));
+    // SLOPE=<roll>,<pitch>: the ground tilted, in degrees, about the robot's
+    // long axis (its left side up for a positive roll) and then across it
+    // (its head up for a positive pitch), through the point it stands on
+    let ground = match std::env::var("SLOPE") {
+        Ok(slope) => {
+            let (roll, pitch) = slope.split_once(',').unwrap();
+            let (roll, pitch): (Float, Float) = (roll.parse().unwrap(), pitch.parse().unwrap());
+            // The body's long axis lies along world x with its head toward
+            // -x, and its left side toward -y
+            let tilt = gorilla_physics::na::UnitQuaternion::from_euler_angles(
+                -roll.to_radians(),
+                pitch.to_radians(),
+                0.,
+            );
+            let normal = gorilla_physics::na::Unit::new_normalize(tilt * Vector3::z());
+            HalfSpace::new(normal, normal.dot(&vector![0., -0.1, 0.]))
+        }
+        Err(_) => HalfSpace::new(Vector3::z_axis(), 0.),
+    };
+    state.add_halfspace(ground);
 
     let dt: Float = 1. / 60. / 60.;
     let steps = (t_final / dt).round() as usize;
     let window = 1800; // 0.5 sim s
     let input = vec![0.; 3];
+
+    // TRACE=1 traces every half second, TRACE=<seconds> at that period
+    let trace_every: Option<usize> = std::env::var("TRACE").ok().map(|v| match v.parse::<Float>() {
+        Ok(p) if p > 0. && p != 1. => ((p / dt).round() as usize).max(1),
+        _ => window,
+    });
+
+    // UART_LIVE=1: print the console as it comes, between the trace lines
+    let uart_live = std::env::var("UART_LIVE").is_ok();
+    let mut uart_seen = 0;
 
     let start = Instant::now();
     let mut wstart = Instant::now();
@@ -84,6 +114,47 @@ fn main() {
             next_cmd += 1;
         }
         state.step(dt, &input);
+        if let Some(every) = trace_every {
+            if (s + 1) % every == 0 {
+                // Where the body's top (z), head (-y) and left side (+x) point,
+                // in the world: pitch is the head's elevation, roll the left
+                // side's, both in degrees
+                let rotation = state.articulated[0].bodies[0].pose.rotation;
+                let up = rotation * Vector3::z();
+                let head = rotation * -Vector3::y();
+                let left = rotation * Vector3::x();
+                println!(
+                    "  t={:6.2} up.z={:+.2} head.z={:+.2} pitch={:+6.1} roll={:+6.1} height={:.3}",
+                    (s + 1) as Float * dt,
+                    up.z,
+                    head.z,
+                    head.z.clamp(-1., 1.).asin().to_degrees(),
+                    left.z.clamp(-1., 1.).asin().to_degrees(),
+                    state.articulated[0].bodies[0].pose.translation.z
+                );
+                if uart_live {
+                    // the console's output since the last trace line, so it
+                    // can be read against the attitude
+                    let uart = state.controllers[0].get_uart();
+                    if uart.len() > uart_seen {
+                        for line in uart[uart_seen..].lines() {
+                            if !line.contains("DPORT") && !line.trim().is_empty() {
+                                println!("  > {line}");
+                            }
+                        }
+                        uart_seen = uart.len();
+                    }
+                }
+                if std::env::var("JOINTS").is_ok() {
+                    // head, then the legs' shoulder and knee pairs as
+                    // `build_bittle_x` orders them, in degrees
+                    let q = state.articulated[0].q();
+                    let angles: Vec<String> =
+                        (7..q.len()).map(|i| format!("{:5.0}", q[i].to_degrees())).collect();
+                    println!("    q {}", angles.join(" "));
+                }
+            }
+        }
         if (s + 1) % window == 0 {
             let wall = wstart.elapsed().as_secs_f64();
             let (totals, n) = state.profile.take();
@@ -101,19 +172,6 @@ fn main() {
                     (window as Float * dt) / wall,
                     1e6 * wall / window as f64,
                     top.join(", ")
-                );
-            }
-            if std::env::var("TRACE").is_ok() {
-                // Where the body's top (z) and head (-y) point, in the world
-                let rotation = state.articulated[0].bodies[0].pose.rotation;
-                let up = rotation * Vector3::z();
-                let head = rotation * -Vector3::y();
-                println!(
-                    "  t={:5.2} up.z={:+.2} head.z={:+.2} height={:.3}",
-                    (s + 1) as Float * dt,
-                    up.z,
-                    head.z,
-                    state.articulated[0].bodies[0].pose.translation.z
                 );
             }
             wstart = Instant::now();
@@ -145,6 +203,17 @@ fn main() {
         "can t=[{:.12}, {:.12}, {:.12}]",
         can_body.pose.translation.x, can_body.pose.translation.y, can_body.pose.translation.z
     );
+    if std::env::var("LEGS").is_ok() {
+        // where each leg's knee and the shank frame sit, in the body's frame
+        // (x left, y toward the tail, z up), in mm
+        let body = state.articulated[0].bodies[0].pose;
+        for i in 1..state.articulated[0].bodies.len() {
+            let p = body
+                .rotation
+                .inverse_transform_vector(&(state.articulated[0].bodies[i].pose.translation - body.translation));
+            println!("body {i} at x={:+.1} y={:+.1} z={:+.1}", 1e3 * p.x, 1e3 * p.y, 1e3 * p.z);
+        }
+    }
     let uart = state.controllers[0].get_uart();
     let mut h: u64 = 0xcbf29ce484222325;
     for b in uart.bytes() {

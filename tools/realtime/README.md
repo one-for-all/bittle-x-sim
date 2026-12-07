@@ -32,6 +32,25 @@ TRACE=1 UART=1 cargo run --release -- 16 4.0:@tip90    # onto its left side
 STATIC_DIR=../../../docs cargo run --release -- 6 2.0:kwkF   # the deployed images
 ```
 
+To see what a skill does to the robot, trace finer and add the joints and
+the console (each console line lands between the trace lines it came
+between), or stand the robot on a slope to see whether the firmware's
+balancing levels it:
+
+```sh
+TRACE=0.05 JOINTS=1 UART_LIVE=1 cargo run --release -- 10 4.0:kvtL
+SLOPE=10,0 TRACE=1 cargo run --release -- 10 4.0:kup   # 10 deg, left side up
+```
+
+Another firmware's images go in a copy of `www/static`'s layout, e.g.
+Petoi's upstream OpenCatEsp32 built on the compile service. Its first boot
+asks three questions on the console, which take the commands at about 6, 10
+and 14 s; it is ready at about 25 s:
+
+```sh
+STATIC_DIR=/path/to/upstream-static cargo run --release -- 40 6:Y 10:n 14:n 28:kvtL
+```
+
 The native bench reads the images from `www/static`, as the page does, through
 the native branch of `BittleXEsp32Controller::new` (its relative paths match
 the layout there). Both print a fingerprint at the end -- final poses and a
