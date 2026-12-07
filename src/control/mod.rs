@@ -4,10 +4,13 @@ use esp32rs::{
     esp32::run_instruction::Xtensa,
     esp32::{CPU_FREQUENCY, CPU_SLOWDOWN_FACTOR, ESP32},
     i2c::device::I2cDevice,
-    servo::petoi_p1s::PetoiP1S,
     symbols::Symbols,
 };
-use gibbon_electronics::imu::icm42670::ICM42670;
+use gibbon_electronics::{
+    SignalLevel::{HIGH, LOW},
+    imu::icm42670::ICM42670,
+    servo::petoi_p1l::PetoiP1L,
+};
 use gorilla_physics::{
     GRAVITY, PI,
     control::servo,
@@ -23,7 +26,14 @@ pub mod servo_control;
 pub struct BittleXEsp32Controller {
     pub esp32: ESP32,
 
-    pub servos: [PetoiP1S; 9],
+    /// The head and leg servos. Bittle X drives every joint with Petoi's
+    /// P1L (`#define REGULAR P1L` and `KNEE P1L` for it in OpenCat.h), whose
+    /// gibbon-electronics model has the part's own stall torque and speed and
+    /// a rotor and gear friction, which `builder::driven_by_servo` puts on the
+    /// joints. It replaced esp32rs's PetoiP1S, which ran at twice the rated
+    /// speed and turned only the leg itself: a leg swung to a new command in a
+    /// few milliseconds, kicking the robot over in ordinary skills.
+    pub servos: [PetoiP1L; 9],
 
     /// The ICM-42670 on the BiBoard V1, AP_AD0 high (0x69), on `Wire`
     /// (SDA 21, SCL 22). Shared: the chip's bus reads its registers, and this
@@ -227,7 +237,7 @@ impl BittleXEsp32Controller {
 
         Self {
             esp32,
-            servos: [PetoiP1S::new(); 9],
+            servos: std::array::from_fn(|_| PetoiP1L::new()),
             imu,
             imu_track: None,
             uart_payload: VecDeque::new(),
@@ -272,9 +282,11 @@ impl ArticulatedController for BittleXEsp32Controller {
             if count == max_count {
                 count = 0;
                 for i in 0..self.servos.len() {
-                    if let Some(pin) = self.esp32.read_pin(pins[i]) {
-                        self.servos[i].step(max_count as Float / Hz, pin);
-                    }
+                    // A pin no peripheral drives -- a servo the firmware has
+                    // detached -- carries no pulses, and the servo goes limp
+                    let pin = self.esp32.read_pin(pins[i]).unwrap_or(false);
+                    self.servos[i].read(if pin { HIGH } else { LOW });
+                    self.servos[i].step(max_count as Float / Hz);
                 }
             }
         }
@@ -304,12 +316,8 @@ impl ArticulatedController for BittleXEsp32Controller {
                 v = vs[body_dof + i];
             }
 
-            self.servos[i].angle = q;
-            self.servos[i].vel = v;
-            let mut torque = self.servos[i].torque();
-            torque -= v * 1e-4; // model joint friction
-
-            torques.push(torque);
+            self.servos[i].measure(q, v);
+            torques.push(self.servos[i].torque());
         }
 
         DVector::from_vec(torques)
@@ -339,7 +347,7 @@ impl ArticulatedController for BittleXEsp32Controller {
     fn debug(&mut self) {
         self.esp32.print_uart();
         for servo in self.servos.iter() {
-            if let Some(command_angle) = servo.command_angle {
+            if let Some(command_angle) = servo.command_angle() {
                 println!("servo command angle: {}", command_angle.to_degrees());
             } else {
                 println!("no servo command angle",);

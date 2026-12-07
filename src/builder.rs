@@ -16,6 +16,7 @@ use gorilla_physics::{
     collision::halfspace::HalfSpace,
     hybrid::static_body::{StaticBody, StaticCuboid},
 };
+use gibbon_electronics::servo::petoi_p1l::PetoiP1L;
 use urdf_rs::Robot;
 
 #[cfg(any(target_arch = "wasm32", rust_analyzer))]
@@ -25,6 +26,20 @@ use {
     gorilla_physics::interface::hybrid::InterfaceHybrid,
     gorilla_physics::interface::util::read_web_file, wasm_bindgen::prelude::wasm_bindgen,
 };
+
+/// A joint as the servo driving it makes it: the servo's rotor, seen through
+/// its gearbox, is most of the inertia the servo turns -- several times the
+/// leg's own -- and the gear train's friction holds the joint where it is
+/// against small loads, powered or not. Without these the legs had only their
+/// own few grams to accelerate, swung to a new command in a few milliseconds
+/// and flopped freely once the firmware detached them, where a real Bittle's
+/// legs are slowed by their gearboxes and stay put.
+fn driven_by_servo(joint: Joint) -> Joint {
+    let servo = PetoiP1L::new().params;
+    joint
+        .with_armature(servo.rotor_inertia)
+        .with_dry_friction(servo.dry_friction)
+}
 
 pub fn build_bittle_x(meshes: &mut URDFMeshes, urdf: &Robot) -> Hybrid {
     let mut state = Hybrid::empty();
@@ -54,80 +69,80 @@ pub fn build_bittle_x(meshes: &mut URDFMeshes, urdf: &Robot) -> Hybrid {
     let head_frame = "head";
     let mut head = build_rigid(head_frame, "bittle_x_head", urdf, meshes, false);
     add_bittle_head_collision_sphere(&mut head, urdf);
-    let head_joint = build_joint(
+    let head_joint = driven_by_servo(build_joint(
         head_frame,
         body_frame,
         "head",
         urdf,
         -Vector3::z_axis(),
         (zero_position_angles[0] as Float).to_radians(),
-    );
+    ));
 
     // left-front
     let lf_leg_frame = "left_front_leg";
     let mut lf_leg = build_rigid(lf_leg_frame, "bittle_x_leg", urdf, meshes, false);
     add_bittle_thigh_collision_spheres(&mut lf_leg, "left_front", urdf);
     add_bittle_knee_collision_point(&mut lf_leg, "left_front", urdf);
-    let lf_leg_joint = build_joint(
+    let lf_leg_joint = driven_by_servo(build_joint(
         lf_leg_frame,
         body_frame,
         "left_front",
         urdf,
         -Vector3::z_axis(),
         (zero_position_angles[4] as Float).to_radians(),
-    );
+    ));
 
     let lf_shank_frame = "left_front_shank";
     let mut lf_shank = build_rigid(lf_shank_frame, "bittle_x_shank_left", urdf, meshes, false);
     add_bittle_shank_collision_spheres(&mut lf_shank, "left_front", urdf);
-    let lf_shank_joint = build_joint(
+    let lf_shank_joint = driven_by_servo(build_joint(
         lf_shank_frame,
         lf_leg_frame,
         "left_front_knee",
         urdf,
         -Vector3::z_axis(),
         (zero_position_angles[8] as Float).to_radians(),
-    );
+    ));
 
     // right-front
     let rf_leg_frame = "right_front_leg";
     let mut rf_leg = build_rigid(rf_leg_frame, "bittle_x_leg_2", urdf, meshes, false);
     add_bittle_thigh_collision_spheres(&mut rf_leg, "right_front", urdf);
     add_bittle_knee_collision_point(&mut rf_leg, "right_front", urdf);
-    let rf_leg_joint = build_joint(
+    let rf_leg_joint = driven_by_servo(build_joint(
         rf_leg_frame,
         body_frame,
         "right_front",
         urdf,
         -Vector3::z_axis(),
         (zero_position_angles[5] as Float).to_radians(),
-    );
+    ));
 
     let rf_shank_frame = "right_front_shank";
     let mut rf_shank = build_rigid(rf_shank_frame, "bittle_x_shank_right", urdf, meshes, false);
     add_bittle_shank_collision_spheres(&mut rf_shank, "right_front", urdf);
-    let rf_shank_joint = build_joint(
+    let rf_shank_joint = driven_by_servo(build_joint(
         rf_shank_frame,
         rf_leg_frame,
         "right_front_knee",
         urdf,
         -Vector3::z_axis(),
         (zero_position_angles[9] as Float).to_radians(),
-    );
+    ));
 
     // right-back
     let rb_leg_frame = "right_back_leg";
     let mut rb_leg = build_rigid(rb_leg_frame, "bittle_x_leg_3", urdf, meshes, false);
     add_bittle_thigh_collision_spheres(&mut rb_leg, "right_back", urdf);
     add_bittle_knee_collision_point(&mut rb_leg, "right_back", urdf);
-    let rb_leg_joint = build_joint(
+    let rb_leg_joint = driven_by_servo(build_joint(
         rb_leg_frame,
         body_frame,
         "right_back",
         urdf,
         -Vector3::z_axis(),
         (zero_position_angles[6] as Float).to_radians(),
-    );
+    ));
 
     let rb_shank_frame = "right_back_shank";
     let mut rb_shank = build_rigid(
@@ -138,40 +153,40 @@ pub fn build_bittle_x(meshes: &mut URDFMeshes, urdf: &Robot) -> Hybrid {
         false,
     );
     add_bittle_shank_collision_spheres(&mut rb_shank, "right_back", urdf);
-    let rb_shank_joint = build_joint(
+    let rb_shank_joint = driven_by_servo(build_joint(
         rb_shank_frame,
         rb_leg_frame,
         "right_back_knee",
         urdf,
         -Vector3::z_axis(),
         (zero_position_angles[10] as Float).to_radians(),
-    );
+    ));
 
     // left-back
     let lb_leg_frame = "left_back_leg";
     let mut lb_leg = build_rigid(lb_leg_frame, "bittle_x_leg_4", urdf, meshes, false);
     add_bittle_thigh_collision_spheres(&mut lb_leg, "left_back", urdf);
     add_bittle_knee_collision_point(&mut lb_leg, "left_back", urdf);
-    let lb_leg_joint = build_joint(
+    let lb_leg_joint = driven_by_servo(build_joint(
         lb_leg_frame,
         body_frame,
         "left_back",
         urdf,
         -Vector3::z_axis(),
         (zero_position_angles[7] as Float).to_radians(),
-    );
+    ));
 
     let lb_shank_frame = "left_back_shank";
     let mut lb_shank = build_rigid(lb_shank_frame, "bittle_x_shank_left_2", urdf, meshes, false);
     add_bittle_shank_collision_spheres(&mut lb_shank, "left_back", urdf);
-    let lb_shank_joint = build_joint(
+    let lb_shank_joint = driven_by_servo(build_joint(
         lb_shank_frame,
         lb_leg_frame,
         "left_back_knee",
         urdf,
         -Vector3::z_axis(),
         (zero_position_angles[11] as Float).to_radians(),
-    );
+    ));
 
     let mut articulated = Articulated::new(
         vec![
