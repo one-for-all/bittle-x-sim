@@ -87,12 +87,14 @@ async function expectRefused(page: Page, dir: string, message: RegExp) {
   expect(await tabNames(page)).toEqual(before);
 }
 
-test("Upload Project is the first sidebar button and opens a folder picker", async ({ page }) => {
+test("Upload Project is the third sidebar button, before Download, and opens a folder picker", async ({ page }) => {
   await openSim(page);
-  const first = page.locator("#projectSidebar button").first();
-  await expect(first).toHaveAttribute("id", "uploadButton");
+  const ids = await page
+    .locator("#projectSidebar button")
+    .evaluateAll((buttons) => buttons.map((b) => b.id));
+  expect(ids.slice(2, 4)).toEqual(["uploadButton", "downloadButton"]);
   const chooser = page.waitForEvent("filechooser");
-  await first.click();
+  await page.locator("#uploadButton").click();
   expect((await chooser).isMultiple()).toBe(true);
   await expect(page.locator("#uploadInput")).toHaveAttribute("webkitdirectory", "");
 });
