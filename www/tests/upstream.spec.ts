@@ -203,5 +203,57 @@ test("upstream OpenCatEsp32 compiles, boots and runs its skills", async ({ page 
   expect(swing(results.kwkF.range), "kwkF: the legs did not walk").toBeGreaterThan(40);
   // `d` rests and switches the servos off: from then on the robot lies still
   expect(swing(results.j.range), "after d: the robot still moves").toBeLessThan(3);
+
+  // The skills a real Bittle X does on its feet, which in the simulator used
+  // to tip it over -- vtL straight from rest, sit, buttUp -- and a jump, which
+  // used to leave it on its back and the firmware waiting for good for it to
+  // read level. The body must stay upright throughout, the firmware must not
+  // see a fall or a drop, and after the jump it must still take a command.
+  await startUprightSampler(page);
+  for (const skill of ["kvtL", "ksit", "kbuttUp", "kup", "kjmp", "kup"]) {
+    t = Date.now();
+    const mark = (await serial(page)).length;
+    await send(page, skill);
+    await expect
+      .poll(async () => (await serial(page)).slice(mark), { timeout: 3 * 60_000 })
+      .toContain(skill.slice(1));
+    await page.waitForTimeout(8_000);
+    const reply = (await serial(page)).slice(mark).replace(/\r/g, "");
+    const lowest = await takeLowestUp(page);
+    console.log(
+      `${skill.padEnd(9)} answered in ${elapsed()}  lowest up.z ${lowest.toFixed(2)}  ` +
+        JSON.stringify(reply.split("\n").filter((l) => l && !l.startsWith("[")).join(" | ").slice(0, 100)),
+    );
+    expect(reply, `${skill}: the firmware saw the robot fall`).not.toContain("Fall over");
+    expect(reply, `${skill}: the firmware saw the robot dropped`).not.toMatch(/^dropped/m);
+    // Sitting tilts the body some 30 degrees: up.z 0.87
+    expect(lowest, `${skill}: the robot tipped over`).toBeGreaterThan(0.7);
+  }
   expect(errors, "console errors").toEqual([]);
 });
+
+// The lowest the body's top has pointed since the last call -- the world z of
+// its up axis, 1 upright, 0 on its side, -1 on its back -- sampled in the
+// page on every frame. The floating joint's q leads with its rotation from
+// the spawn pose as a quaternion (i, j, k, w); the spawn pose only turns the
+// robot about z, so the body's up axis is that rotation's.
+async function startUprightSampler(page: Page) {
+  await page.evaluate(() => {
+    const w = window as any;
+    w.lowestUp = 1;
+    const sample = () => {
+      const q: Float32Array = w.bittleTestSimulator.hybrid.joint_q();
+      w.lowestUp = Math.min(w.lowestUp, 1 - 2 * (q[0] * q[0] + q[1] * q[1]));
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
+}
+async function takeLowestUp(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const w = window as any;
+    const lowest = w.lowestUp;
+    w.lowestUp = 1;
+    return lowest;
+  });
+}
