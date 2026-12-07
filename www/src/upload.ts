@@ -1,5 +1,5 @@
 import { openFile } from "./editor";
-import { FileEntry, inoFileName, replaceFiles } from "./files";
+import { FileEntry, findMainIno, replaceFiles } from "./files";
 import { renderExplorer } from "./explorer";
 import { renderFileBar } from "./filebar";
 
@@ -47,7 +47,9 @@ function isSkipped(path: string): boolean {
 // Replace the current project with the files of an uploaded folder
 export async function loadProjectFolder(picked: Iterable<File>) {
   const newFiles: Record<string, FileEntry> = {};
+  let folder: string | null = null;
   for (const file of picked) {
+    folder ??= (file.webkitRelativePath || "").split("/")[0] || null;
     const path = projectPath(file);
     if (isSkipped(path)) continue;
     const language = languageOf(path);
@@ -55,20 +57,17 @@ export async function loadProjectFolder(picked: Iterable<File>) {
     newFiles[path] = { content: await file.text(), language };
   }
 
-  const inoFiles = Object.keys(newFiles).filter((path) => path.endsWith(".ino"));
-  if (inoFiles.length !== 1) {
-    alert(
-      inoFiles.length === 0
-        ? "That folder has no .ino file. A project needs exactly one."
-        : `That folder has ${inoFiles.length} .ino files (${inoFiles.join(", ")}). A project needs exactly one.`,
-    );
+  // Arduino's rules for which .ino is the sketch (see findMainIno)
+  const found = findMainIno(Object.keys(newFiles), folder);
+  if ("problem" in found) {
+    alert(`That folder is not an Arduino sketch. ${found.problem}`);
     return; // keep the current project
   }
 
-  replaceFiles(newFiles);
+  replaceFiles(newFiles, folder);
   renderExplorer();
   renderFileBar();
-  openFile(inoFileName());
+  openFile(found.main);
 }
 
 export function setupUpload() {

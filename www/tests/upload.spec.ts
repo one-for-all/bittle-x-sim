@@ -30,14 +30,19 @@ function makeFolder(name: string, files: Record<string, string | Buffer>) {
   return dir;
 }
 
-// The OpenCatEsp32 sources, renamed and with a changed boot message, plus
-// files upload.ts must skip
+// The OpenCatEsp32 sources, renamed and with a boot message that a second
+// top-level .ino supplies -- Arduino compiles every top-level .ino as one
+// sketch -- plus .ino files in subfolders that would not compile, which
+// Arduino ignores, and files upload.ts must skip
 function makeTestBot() {
   const files: Record<string, string | Buffer> = {};
   const ino = fs.readFileSync(path.join(OPENCAT, "OpenCatEsp32.ino"), "utf8");
-  const changed = ino.replace('"Hello robot!"', JSON.stringify(GREETING));
+  const changed = ino.replace('"Hello robot!"', "uploadGreeting()");
   expect(changed, "OpenCatEsp32.ino no longer prints \"Hello robot!\"").not.toBe(ino);
   files["UploadTestBot.ino"] = changed;
+  files["Greeting.ino"] = `const char *uploadGreeting() { return ${JSON.stringify(GREETING)}; }\n`;
+  files["examples/Blink/Blink.ino"] = '#error "an example is not part of the sketch"\n';
+  files["src/src.ino"] = '#error "an .ino in src/ is not part of the sketch"\n';
   for (const name of fs.readdirSync(path.join(OPENCAT, "src"), { recursive: true }) as string[]) {
     const file = path.join(OPENCAT, "src", name);
     if (fs.statSync(file).isFile() && !name.split(path.sep).some((p) => p.startsWith("."))) {
@@ -92,13 +97,24 @@ test("Upload Project is the first sidebar button and opens a folder picker", asy
   await expect(page.locator("#uploadInput")).toHaveAttribute("webkitdirectory", "");
 });
 
-test("a folder without exactly one .ino is refused", async ({ page }) => {
+test("a folder that is not an Arduino sketch is refused", async ({ page }) => {
   await openSim(page);
-  await expectRefused(page, makeFolder("NoIno", { "notes.md": "# hi" }), /no \.ino file/);
   await expectRefused(
     page,
-    makeFolder("TwoInos", { "a.ino": "", "examples/b.ino": "" }),
-    /2 \.ino files/,
+    makeFolder("NoIno", { "notes.md": "# hi" }),
+    /no \.ino file at the top of the project/,
+  );
+  // An .ino in a subfolder is not a sketch
+  await expectRefused(
+    page,
+    makeFolder("NestedOnly", { "examples/Blink/Blink.ino": "" }),
+    /ignores \.ino files in subfolders, like examples\/Blink\/Blink\.ino/,
+  );
+  // Several top-level ones are, if one is named after the folder
+  await expectRefused(
+    page,
+    makeFolder("TwoTop", { "a.ino": "", "b.ino": "", "src/c.ino": "" }),
+    /2 \.ino files at its top \(a\.ino, b\.ino\).*named after the folder \(TwoTop\.ino\)/,
   );
 });
 
@@ -110,6 +126,9 @@ test("an uploaded folder replaces the project, compiles and runs", async ({ page
   // The folder's sources, and nothing else, replaced the project
   await expect(page.locator("#fileTabScroll .file-tab.active")).toHaveText(/UploadTestBot\.ino$/);
   expect((await tabNames(page)).sort()).toEqual(expected.sort());
+  // The .ino files Arduino ignores are still in the file view
+  await expect(page.locator("#explorerFiles")).toContainText("examples");
+  await expect(page.locator("#explorerFiles")).toContainText("src.ino");
 
   // It compiles on the local compile service and the simulator runs it
   await page.locator("#runButton").click();

@@ -1,5 +1,5 @@
 import JSZip from "jszip";
-import { files, inoFileName } from "./files";
+import { files, findMainIno, projectName } from "./files";
 
 export function setupDownload() {
   document
@@ -15,10 +15,12 @@ export function setupDownload() {
       const url = URL.createObjectURL(content);
       const a = document.createElement("a");
 
-      const inoName = inoFileName();
-      a.download = inoName
-        ? inoName.replace(/\.ino$/, ".zip")
-        : "bittle_x_project.zip";
+      // Named after the sketch, if it has one; no need to complain if not
+      const found = findMainIno(Object.keys(files), projectName);
+      a.download =
+        "main" in found
+          ? found.main.replace(/\.ino$/, ".zip")
+          : "bittle_x_project.zip";
 
       document.body.appendChild(a);
       a.href = url;

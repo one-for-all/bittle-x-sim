@@ -35,12 +35,17 @@ export function resetFiles() {
       language: "cpp",
     },
   };
+  projectName = null;
   currentFile = ""; // set to empty current file so editor will reset on open
 }
 
-// Swap in a whole project, e.g. one the user uploaded
-export function replaceFiles(newFiles: Record<string, FileEntry>) {
+// Swap in a whole project, e.g. one the user uploaded from folder `name`
+export function replaceFiles(
+  newFiles: Record<string, FileEntry>,
+  name: string | null = null,
+) {
   files = newFiles;
+  projectName = name;
   currentFile = ""; // set to empty current file so editor will reset on open
 }
 
@@ -98,10 +103,53 @@ function initFiles() {
     });
 }
 
-export function inoFileName() {
-  let ino_file_names = Object.keys(files).filter((key) => key.endsWith(".ino"));
-  if (ino_file_names.length != 1) {
-    alert("Need to have one and only one .ino file");
+// The folder an uploaded project came from; null for the built-in one
+export let projectName: string | null = null;
+
+// The sketch, as Arduino defines it: the .ino files at the top of the
+// project, compiled as one file, main file first. An .ino in a subfolder is
+// not part of it -- Arduino ignores those (an example, a test sketch) -- but
+// it stays in the project and in the file view.
+export function sketchInoFiles(paths: string[] = Object.keys(files)): string[] {
+  return paths.filter((path) => path.endsWith(".ino") && !path.includes("/")).sort();
+}
+
+// The sketch's main file: its only top-level .ino or, when it has several,
+// the one named after the project folder, as Arduino requires. Otherwise
+// what is wrong, for the user.
+export function findMainIno(
+  paths: string[],
+  name: string | null,
+): { main: string } | { problem: string } {
+  const inos = sketchInoFiles(paths);
+  if (inos.length === 1) return { main: inos[0] };
+  if (inos.length === 0) {
+    const nested = paths.filter((path) => path.endsWith(".ino"));
+    return {
+      problem:
+        "There is no .ino file at the top of the project, so there is no sketch to compile." +
+        (nested.length > 0
+          ? ` (Arduino ignores .ino files in subfolders, like ${nested[0]}.)`
+          : ""),
+    };
   }
-  return ino_file_names[0];
+  const named = inos.find((ino) => ino === `${name}.ino`);
+  if (named) return { main: named };
+  return {
+    problem:
+      `The project has ${inos.length} .ino files at its top (${inos.join(", ")}). ` +
+      `Arduino compiles them as one sketch, so one of them has to be its main file, named after the folder` +
+      (name ? ` (${name}.ino).` : "."),
+  };
+}
+
+// The main file of the current project's sketch, or undefined (after telling
+// the user) if it has none
+export function inoFileName(): string | undefined {
+  const found = findMainIno(Object.keys(files), projectName);
+  if ("problem" in found) {
+    alert(found.problem);
+    return undefined;
+  }
+  return found.main;
 }

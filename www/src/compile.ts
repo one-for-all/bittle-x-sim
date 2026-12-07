@@ -1,7 +1,7 @@
 import { reset_simulator } from "./sim";
 import AnsiToHtml from "ansi-to-html";
 import JSZip from "jszip";
-import { currentFile, files, inoFileName } from "./files";
+import { currentFile, files, inoFileName, sketchInoFiles } from "./files";
 import { editor } from "./editor";
 
 // Build and Run the code
@@ -18,12 +18,19 @@ document.getElementById("runButton").addEventListener("click", async () => {
   await compileCode();
 });
 
-async function buildZipBuffer(): Promise<ArrayBuffer> {
+// Everything the sketch folder holds besides its main file, which goes
+// separately. Of the .ino files only the sketch's own go: the other
+// top-level ones, which arduino-cli merges after the main file. Arduino
+// ignores those in subfolders.
+async function buildZipBuffer(mainIno: string): Promise<ArrayBuffer> {
   const zip = new JSZip();
 
-  // Do not zip the following files inside src directory
+  const sketchInos = new Set(sketchInoFiles());
   let zip_file_names = Object.keys(files).filter(
-    (key) => key != "README.md" && !key.endsWith(".ino"),
+    (key) =>
+      key != "README.md" &&
+      key != mainIno &&
+      (!key.endsWith(".ino") || sketchInos.has(key)),
   );
 
   zip_file_names.forEach((zip_file_name) => {
@@ -46,7 +53,9 @@ async function compileCode() {
     files[currentFile].content = editor.getValue();
   }
 
-  const ino_source = files[inoFileName()].content;
+  const mainIno = inoFileName();
+  if (!mainIno) return; // no sketch; inoFileName said why
+  const ino_source = files[mainIno].content;
 
   // Disable button and show loading
   runButton.disabled = true;
@@ -58,9 +67,9 @@ async function compileCode() {
     '<div class="success">Compiling esp32 project...</div>';
 
   try {
-    const zipBuffer = await buildZipBuffer();
+    const zipBuffer = await buildZipBuffer(mainIno);
 
-    const result = await compileArduinoFromStrings(url, ino_source, zipBuffer);
+    const result = await compileArduinoFromStrings(url, mainIno, ino_source, zipBuffer);
 
     let output = "";
 
@@ -115,8 +124,13 @@ type CompileStringsResult = {
   symbolsText: string;
 };
 
+// The compile service names the sketch folder after the main file, as
+// Arduino does; it takes only plain file names
+const SAFE_SKETCH_NAME = /^[A-Za-z0-9_.-]+\.ino$/;
+
 async function compileArduinoFromStrings(
   apiBaseUrl: string,
+  inoName: string,
   inoSource: string,
   zipBuffer: ArrayBuffer,
 ): Promise<CompileStringsResult> {
@@ -124,7 +138,7 @@ async function compileArduinoFromStrings(
   form.set(
     "ino_file",
     new Blob([inoSource], { type: "text/plain" }),
-    "main.ino",
+    SAFE_SKETCH_NAME.test(inoName) ? inoName : "main.ino",
   );
   form.set(
     "zip_bundle",
