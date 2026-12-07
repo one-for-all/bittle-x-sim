@@ -92,7 +92,7 @@ async function compileCode() {
       output ||
       '<div class="success">Compilation completed successfully!</div>';
 
-    reset_simulator(result.inoBinBytes, result.symbolsText);
+    await reset_simulator(result.inoBinBytes, result.symbolsText);
   } catch (error) {
     const ansi = new AnsiToHtml();
     let cleanLog = error.message;

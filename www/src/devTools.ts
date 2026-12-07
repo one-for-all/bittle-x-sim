@@ -1,4 +1,3 @@
-import { bittleXTipOver } from "bittle-x";
 import { getSimulator } from "./sim";
 
 // Buttons for testing the robot in situations that are slow to set up by
@@ -17,9 +16,11 @@ export function setupDevTools() {
     const button = document.createElement("button");
     button.className = "movement-button";
     button.textContent = label;
-    button.addEventListener("click", () => {
+    button.addEventListener("click", async () => {
       const hybrid = getSimulator()?.hybrid;
       if (hybrid) {
+        // Imported here, not at the top: see sim.ts
+        const { bittleXTipOver } = await import("bittle-x");
         bittleXTipOver(hybrid, roll);
       }
     });

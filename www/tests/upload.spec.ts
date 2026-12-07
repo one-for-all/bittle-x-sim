@@ -207,3 +207,38 @@ test("every mesh the robot uses loads", async ({ page }) => {
   await expect(page.locator("#loading")).toBeHidden({ timeout: 60_000 });
   expect(missing).toEqual([]);
 });
+
+// The page's buttons do not wait for the simulator. Its wasm (~8 MB) used to
+// hold up the module that wires them, so for the seconds it took to download
+// -- 3.6 s at 5 Mbps -- Upload Project and Compile were on screen and did
+// nothing when clicked. Holds the wasm back until both have been used.
+test("Upload Project and Compile work before the simulator has loaded", async ({ page }) => {
+  const greeting = "Hello from before the simulator loaded!";
+  const dir = makeFolder("EarlyBot", {
+    "EarlyBot.ino":
+      `void setup() {\n  Serial.begin(115200);\n  Serial.println(${JSON.stringify(greeting)});\n}\n` +
+      "void loop() { delay(100); }\n",
+  });
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/*.wasm", async (route) => {
+    await released;
+    await route.continue();
+  });
+
+  await openSim(page);
+  await expect(page.locator("#loading")).toBeVisible();
+  await upload(page, dir);
+  await expect(page.locator("#fileTabScroll .file-tab.active")).toHaveText(/EarlyBot\.ino$/, {
+    timeout: 10_000,
+  });
+  // The request goes out before the simulator exists; the sketch runs once it does
+  const compiled = page.waitForResponse("**/compile", { timeout: 60_000 });
+  await page.locator("#runButton").click();
+  expect((await compiled).ok()).toBe(true);
+  await expect(page.locator("#loading")).toBeVisible();
+  release();
+  await expect(page.locator("#loading")).toBeHidden({ timeout: 60_000 });
+  await expect(page.locator("#outputContent")).toContainText("Compile successful");
+  await expect(page.locator("#serialMonitor")).toContainText(greeting, { timeout: 30_000 });
+});
