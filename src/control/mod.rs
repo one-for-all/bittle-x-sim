@@ -35,6 +35,31 @@ pub struct BittleXEsp32Controller {
     uart_payload: VecDeque<u8>, // data pending to be fed into esp32 uart0
 }
 
+/// The battery's pack voltage: a charged 2S Li-ion (7.4 V nominal, 8.4 V full).
+/// Upstream OpenCat reads it at boot and on every loop, and below 7.0 V it
+/// rests the robot and refuses to move (`lowBattery()`, src/reaction.h).
+const BATTERY_VOLTS: Float = 8.0;
+
+/// Where the BiBoard V1.0 rev D/E brings the battery in: OpenCat's `VOLTAGE`
+/// pin, ADC1 channel 1.
+const BATTERY_PIN: usize = 37;
+
+/// The voltage the battery puts on [`BATTERY_PIN`] through the board's
+/// divider. OpenCat converts the 12-bit reading back with its own fitted line,
+/// `V = count / 515 + 1.9` (src/reaction.h), at Arduino's default 11 dB, whose
+/// full scale is 3.9 V; this is that line run backwards, so the firmware reads
+/// back exactly `battery_volts`.
+fn battery_pin_volts(battery_volts: Float) -> Float {
+    let count = (battery_volts - 1.9) * 515.;
+    count / 4095. * 3.9
+}
+
+/// What is soldered to the board around the chip, connected to a new one.
+fn wire_board(esp32: &mut ESP32, imu: &Rc<RefCell<ICM42670>>) {
+    esp32.attach_i2c_device(Box::new(ImuOnBus(imu.clone())));
+    esp32.set_analog_pin(BATTERY_PIN, battery_pin_volts(BATTERY_VOLTS));
+}
+
 /// The IMU as the chip's I2C bus sees it.
 struct ImuOnBus(Rc<RefCell<ICM42670>>);
 
@@ -198,7 +223,7 @@ impl BittleXEsp32Controller {
             symbols,
         );
         let imu = Rc::new(RefCell::new(ICM42670::new(true)));
-        esp32.attach_i2c_device(Box::new(ImuOnBus(imu.clone())));
+        wire_board(&mut esp32, &imu);
 
         Self {
             esp32,
@@ -309,8 +334,8 @@ impl ArticulatedController for BittleXEsp32Controller {
             app_data,
             symbols,
         );
-        // The same part, on the same bus: only the chip was replaced.
-        esp32.attach_i2c_device(Box::new(ImuOnBus(self.imu.clone())));
+        // The same parts, on the same board: only the chip was replaced.
+        wire_board(&mut esp32, &self.imu);
 
         self.esp32 = esp32;
         for servo in self.servos.iter_mut() {
@@ -320,7 +345,7 @@ impl ArticulatedController for BittleXEsp32Controller {
     }
 
     fn reboot(&mut self, _code: &str) {
-        self.esp32.reboot(); // keeps the IMU attached
+        self.esp32.reboot(); // keeps the IMU and the battery attached
         for servo in self.servos.iter_mut() {
             servo.reset();
         }
