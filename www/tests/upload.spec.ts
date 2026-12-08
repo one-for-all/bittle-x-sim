@@ -3,9 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-// The "Upload Project" button (src/upload.ts). Playwright hands the folder
-// straight to the page's folder input, which is what macOS's folder dialog
-// does; only the dialog itself is skipped.
+// The "Upload Project" button and folder drops (chimpanzee-ui's upload.ts).
+// Playwright hands the folder straight to the page's folder input, which is
+// what macOS's folder dialog does; only the dialog itself is skipped.
 
 const OPENCAT = path.resolve(__dirname, "../../OpenCatEsp32");
 const GREETING = "Hello from uploaded folder!";
@@ -191,38 +191,163 @@ test("an uploaded folder keeps every file type Arduino builds", async ({ page })
   await expect(page.locator("#serialMonitor")).toContainText("sum=21");
 });
 
-// An empty folder -- or one with only hidden files, like the .DS_Store
-// Finder leaves -- becomes an empty project to add files to, not an error
-test("an empty folder becomes an empty project", async ({ page }) => {
+// What an empty project looks like, and that it can be added to
+async function expectEmptyProject(page: Page) {
+  const editorText = page.locator("#editor .view-lines");
+  await expect(page.locator("#fileTabScroll .file-tab")).toHaveCount(0);
+  await expect(page.locator("#explorerFiles > *")).toHaveCount(0);
+  await expect(editorText).toHaveText("");
+
+  // With no file open the editor takes no typing...
+  await page.locator("#editor").click();
+  await page.keyboard.type("lost");
+  await expect(editorText).toHaveText("");
+  await expect(page.locator("#editor")).toContainText("No file is open. Add one with New File");
+
+  // ...and a new file can be added and edited
+  await page.locator("#projectDialogButton").click();
+  await page.locator("#newFileBtn").click();
+  await expect(page.locator("#fileTabScroll .file-tab.active")).toHaveText(/untitled$/);
+  await page.locator("#editor").click();
+  await page.keyboard.type("kept");
+  await expect(editorText).toHaveText("kept");
+}
+
+function failOnDialog(page: Page) {
+  page.on("dialog", (dialog) => {
+    throw new Error(`unexpected dialog: ${dialog.message()}`);
+  });
+}
+
+// A folder with only hidden files, like the .DS_Store Finder leaves, becomes
+// an empty project to add files to, not an error
+test("a folder with only hidden files becomes an empty project", async ({ page }) => {
+  await openSim(page);
+  failOnDialog(page);
+  await upload(page, makeFolder("FinderBot", { ".DS_Store": "junk" }));
+  await expectEmptyProject(page);
+});
+
+// The folder dialog gives no files for an empty folder -- and, in some
+// versions of Safari, for a file chosen in it. That used to wipe the project
+// for an empty one; now it is left as it was, with a word on what to do.
+test("a folder dialog that gives no files leaves the project as it was", async ({ page }) => {
   const empty = path.join(tmp, "EmptyBot");
   fs.mkdirSync(empty);
-  const finderOnly = makeFolder("FinderBot", { ".DS_Store": "junk" });
-  const editorText = page.locator("#editor .view-lines");
+  await openSim(page);
+  await expectRefused(page, empty, /gave the page no files, so the project is unchanged.*drag the folder onto this page/s);
+});
 
-  for (const dir of [empty, finderOnly]) {
-    await openSim(page);
-    page.on("dialog", (dialog) => {
-      throw new Error(`unexpected dialog: ${dialog.message()}`);
-    });
-    await upload(page, dir);
-    await expect(page.locator("#fileTabScroll .file-tab")).toHaveCount(0);
-    await expect(page.locator("#explorerFiles > *")).toHaveCount(0);
-    await expect(editorText).toHaveText("");
+// ── Drag and drop ──────────────────────────────────────────────────────
+//
+// Chrome's own drag input (DevTools protocol), so the page gets what a drop
+// from Finder gives it: a real folder entry, read through the file system API
 
-    // With no file open the editor takes no typing...
-    await page.locator("#editor").click();
-    await page.keyboard.type("lost");
-    await expect(editorText).toHaveText("");
-    await expect(page.locator("#editor")).toContainText("No file is open. Add one with New File");
+async function drag(page: Page, paths: string[], types: ("dragEnter" | "dragOver" | "drop" | "dragCancel")[]) {
+  const cdp = await page.context().newCDPSession(page);
+  const data = { items: [], files: paths, dragOperationsMask: 1 };
+  for (const type of types) {
+    // The middle of the simulator view: the drop works anywhere on the page
+    await cdp.send("Input.dispatchDragEvent", { type, x: 700, y: 300, data });
+  }
+  await cdp.detach();
+}
 
-    // ...and a new file can be added and edited
-    await page.locator("#projectDialogButton").click();
-    await page.locator("#newFileBtn").click();
-    await expect(page.locator("#fileTabScroll .file-tab.active")).toHaveText(/untitled$/);
-    await page.locator("#editor").click();
-    await page.keyboard.type("kept");
-    await expect(editorText).toHaveText("kept");
-    page.removeAllListeners("dialog");
+const drop = (page: Page, paths: string[]) => drag(page, paths, ["dragEnter", "dragOver", "drop"]);
+
+test("dragging files over the page says a folder can be dropped", async ({ page }) => {
+  const dir = makeFolder("HoverBot", { "HoverBot.ino": "" });
+  await openSim(page);
+  const overlay = page.locator("#folderDropOverlay");
+  await expect(overlay).toBeHidden();
+  await drag(page, [dir], ["dragEnter", "dragOver"]);
+  await expect(overlay).toBeVisible();
+  await expect(overlay).toHaveText("Drop the sketch's folder to open it as the project");
+  await drag(page, [dir], ["dragCancel"]);
+  await expect(overlay).toBeHidden();
+});
+
+test("a dropped folder replaces the project, compiles and runs", async ({ page }) => {
+  const greeting = "Hello from a dropped folder!";
+  const files: Record<string, string> = {
+    "DropBot.ino":
+      '#include "src/greeting.h"\n' +
+      "void setup() {\n  Serial.begin(115200);\n  Serial.println(GREETING);\n}\n" +
+      "void loop() { delay(100); }\n",
+    "src/greeting.h": `#define GREETING ${JSON.stringify(greeting)}\n`,
+    "examples/Blink/Blink.ino": '#error "an example is not part of the sketch"\n',
+    // Skipped, and .git and build/ not even read
+    ".DS_Store": "junk",
+    ".git/HEAD.h": "junk",
+    "build/generated.h": "// build output",
+    "photo.png": "not a source",
+  };
+  // More than one batch of readEntries (100 in Chrome)
+  for (let i = 0; i < 250; i++) files[`src/part${i}.h`] = `// part ${i}\n`;
+  const dir = makeFolder("DropBot", files);
+
+  await openSim(page);
+  failOnDialog(page);
+  await drop(page, [dir]);
+  await expect(page.locator("#fileTabScroll .file-tab.active")).toHaveText(/DropBot\.ino$/);
+  const expected = Object.keys(files).filter(
+    (file) => LOADED.test(file) && !/^(\.|build\/)/.test(file),
+  );
+  expect((await tabNames(page)).sort()).toEqual(expected.sort());
+  await expect(page.locator("#folderDropOverlay")).toBeHidden();
+
+  await page.locator("#runButton").click();
+  await expect(page.locator("#outputContent")).toContainText("Compile successful", {
+    timeout: 120_000,
+  });
+  await expect(page.locator("#serialMonitor")).toContainText(greeting, { timeout: 30_000 });
+});
+
+// A dropped folder always brings its name, even with nothing in it, so an
+// empty one can be told from nothing and becomes an empty project
+test("a dropped empty folder becomes an empty project", async ({ page }) => {
+  const empty = path.join(tmp, "EmptyDropBot");
+  fs.mkdirSync(empty);
+  await openSim(page);
+  failOnDialog(page);
+  await drop(page, [empty]);
+  await expectEmptyProject(page);
+});
+
+test("a dropped folder that is not a sketch is refused", async ({ page }) => {
+  await openSim(page);
+  const before = await tabNames(page);
+  const dialog = page.waitForEvent("dialog");
+  await drop(page, [makeFolder("DropNoIno", { "notes.md": "# hi" })]);
+  const alert = await dialog;
+  expect(alert.message()).toMatch(/not an Arduino sketch.*no \.ino file at the top/);
+  await alert.accept();
+  expect(await tabNames(page)).toEqual(before);
+});
+
+// Files, a .zip or more than one folder are not a project, and the page does
+// not leave for them either: the project stays
+test("dropped files or several folders are refused and the page stays", async ({ page }) => {
+  const zip = path.join(tmp, "Bot.zip");
+  fs.writeFileSync(zip, "PK\x03\x04");
+  const a = makeFolder("TwoA", { "TwoA.ino": "" });
+  const b = makeFolder("TwoB", { "TwoB.ino": "" });
+  await openSim(page);
+  const before = await tabNames(page);
+  for (const [paths, message] of [
+    [[zip], /drop one folder.*\.zip file can't be opened; unzip it/s],
+    [[path.join(a, "TwoA.ino")], /drop one folder: the sketch's folder\.$/],
+    [[a, b], /drop one folder/],
+  ] as const) {
+    // Chrome answers the drop only once the alert is gone
+    const dialog = page.waitForEvent("dialog");
+    const dropped = drop(page, [...paths]);
+    const alert = await dialog;
+    expect(alert.message()).toMatch(message);
+    await alert.accept();
+    await dropped;
+    expect(page.url()).toMatch(/^http:\/\/localhost:8089\/$/);
+    expect(await tabNames(page)).toEqual(before);
   }
 });
 
