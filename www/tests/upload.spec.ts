@@ -1,9 +1,11 @@
 import { test, expect, Page } from "@playwright/test";
+import JSZip from "jszip";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-// The "Upload Project" button and folder drops (chimpanzee-ui's upload.ts).
+// The "Upload Project" button, and folder and .zip drops (chimpanzee-ui's
+// upload.ts).
 // Playwright hands the folder straight to the page's folder input, which is
 // what macOS's folder dialog does; only the dialog itself is skipped.
 
@@ -87,16 +89,49 @@ async function expectRefused(page: Page, dir: string, message: RegExp) {
   expect(await tabNames(page)).toEqual(before);
 }
 
-test("Upload Project is the third sidebar button, before Download, and opens a folder picker", async ({ page }) => {
+test("Upload Project is the third sidebar button, before Download, and offers a folder or a .zip", async ({ page }) => {
   await openSim(page);
   const ids = await page
     .locator("#projectSidebar button")
     .evaluateAll((buttons) => buttons.map((b) => b.id));
   expect(ids.slice(2, 4)).toEqual(["uploadButton", "downloadButton"]);
-  const chooser = page.waitForEvent("filechooser");
+
+  // The button opens a menu, beside it
+  const menu = page.locator("#uploadMenu");
+  await expect(menu).toBeHidden();
   await page.locator("#uploadButton").click();
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("menuitem")).toHaveText(["Folder…", "Zip file…"]);
+  const button = (await page.locator("#uploadButton").boundingBox())!;
+  const box = (await menu.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(button.x + button.width);
+  expect(Math.abs(box.y - button.y)).toBeLessThan(2);
+
+  // Folder… opens a folder dialog
+  let chooser = page.waitForEvent("filechooser");
+  await page.locator("#uploadFolderOption").click();
   expect((await chooser).isMultiple()).toBe(true);
   await expect(page.locator("#uploadInput")).toHaveAttribute("webkitdirectory", "");
+  await expect(menu).toBeHidden();
+
+  // Zip file… opens a dialog for one .zip
+  await page.locator("#uploadButton").click();
+  chooser = page.waitForEvent("filechooser");
+  await page.locator("#uploadZipOption").click();
+  expect((await chooser).isMultiple()).toBe(false);
+  await expect(page.locator("#uploadZipInput")).toHaveAttribute("accept", /\.zip/);
+  await expect(menu).toBeHidden();
+
+  // The menu closes on Escape, on a click elsewhere, and on the button again
+  await page.locator("#uploadButton").click();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await page.locator("#uploadButton").click();
+  await page.locator("#editor").click();
+  await expect(menu).toBeHidden();
+  await page.locator("#uploadButton").click();
+  await page.locator("#uploadButton").click();
+  await expect(menu).toBeHidden();
 });
 
 test("a folder that is not an Arduino sketch is refused", async ({ page }) => {
@@ -262,7 +297,7 @@ test("dragging files over the page says a folder can be dropped", async ({ page 
   await expect(overlay).toBeHidden();
   await drag(page, [dir], ["dragEnter", "dragOver"]);
   await expect(overlay).toBeVisible();
-  await expect(overlay).toHaveText("Drop the sketch's folder to open it as the project");
+  await expect(overlay).toHaveText("Drop the sketch's folder or .zip to open it as the project");
   await drag(page, [dir], ["dragCancel"]);
   await expect(overlay).toBeHidden();
 });
@@ -325,30 +360,151 @@ test("a dropped folder that is not a sketch is refused", async ({ page }) => {
   expect(await tabNames(page)).toEqual(before);
 });
 
-// Files, a .zip or more than one folder are not a project, and the page does
+// Other files, or more than one thing, are not a project, and the page does
 // not leave for them either: the project stays
 test("dropped files or several folders are refused and the page stays", async ({ page }) => {
-  const zip = path.join(tmp, "Bot.zip");
-  fs.writeFileSync(zip, "PK\x03\x04");
   const a = makeFolder("TwoA", { "TwoA.ino": "" });
   const b = makeFolder("TwoB", { "TwoB.ino": "" });
+  const zip = await makeZip("TwoA.zip", { "TwoA.ino": "" });
   await openSim(page);
   const before = await tabNames(page);
-  for (const [paths, message] of [
-    [[zip], /drop one folder.*\.zip file can't be opened; unzip it/s],
-    [[path.join(a, "TwoA.ino")], /drop one folder: the sketch's folder\.$/],
-    [[a, b], /drop one folder/],
-  ] as const) {
+  for (const paths of [[path.join(a, "TwoA.ino")], [a, b], [a, zip]]) {
     // Chrome answers the drop only once the alert is gone
     const dialog = page.waitForEvent("dialog");
-    const dropped = drop(page, [...paths]);
+    const dropped = drop(page, paths);
     const alert = await dialog;
-    expect(alert.message()).toMatch(message);
+    expect(alert.message()).toBe(
+      "To open a project, drop one folder or .zip file: the sketch's folder, or a .zip of it.",
+    );
     await alert.accept();
     await dropped;
     expect(page.url()).toMatch(/^http:\/\/localhost:8089\/$/);
     expect(await tabNames(page)).toEqual(before);
   }
+});
+
+// ── .zip files ─────────────────────────────────────────────────────────
+
+// Write a .zip: path inside it -> contents
+async function makeZip(name: string, files: Record<string, string | Buffer>) {
+  const zip = new JSZip();
+  for (const [file, contents] of Object.entries(files)) zip.file(file, contents);
+  const file = path.join(tmp, name);
+  fs.writeFileSync(file, await zip.generateAsync({ type: "nodebuffer" }));
+  return file;
+}
+
+// Through the menu's Zip file… dialog
+async function uploadZip(page: Page, file: string) {
+  await page.locator("#uploadButton").click();
+  const chooser = page.waitForEvent("filechooser");
+  await page.locator("#uploadZipOption").click();
+  await (await chooser).setFiles(file);
+}
+
+// A sketch that says hello, for .zip uploads to compile and run
+function helloSketch(name: string, greeting: string): Record<string, string> {
+  return {
+    [`${name}.ino`]:
+      '#include "src/greeting.h"\n' +
+      "void setup() {\n  Serial.begin(115200);\n  Serial.println(GREETING);\n}\n" +
+      "void loop() { delay(100); }\n",
+    "src/greeting.h": `#define GREETING ${JSON.stringify(greeting)}\n`,
+  };
+}
+
+// What Download Project saves uploads again as the same project: a round trip
+test("Download Project's .zip uploads as the same project", async ({ page }) => {
+  await openSim(page);
+  const before = await tabNames(page);
+  const download = page.waitForEvent("download");
+  await page.locator("#downloadButton").click();
+  const saved = path.join(tmp, (await download).suggestedFilename());
+  await (await download).saveAs(saved);
+  expect(path.basename(saved)).toBe("OpenCatEsp32.zip");
+
+  // Something else in between, so the .zip has a project to replace
+  await upload(page, makeFolder("OtherBot", { "OtherBot.ino": "" }));
+  await expect(page.locator("#fileTabScroll .file-tab.active")).toHaveText(/OtherBot\.ino$/);
+
+  await uploadZip(page, saved);
+  await expect(page.locator("#fileTabScroll .file-tab.active")).toHaveText(/OpenCatEsp32\.ino$/);
+  expect((await tabNames(page)).sort()).toEqual(before.sort());
+  await page.locator("#runButton").click();
+  await expect(page.locator("#outputContent")).toContainText("Compile successful", {
+    timeout: 120_000,
+  });
+  await expect(page.locator("#serialMonitor")).toContainText("Hello robot!", { timeout: 30_000 });
+});
+
+// A .zip made by zipping the folder (Finder's Compress, which adds
+// __MACOSX/, or a GitHub download) holds the folder: that is the project
+test("a .zip of the sketch's folder loads the folder, compiles and runs", async ({ page }) => {
+  const greeting = "Hello from a zipped folder!";
+  const files: Record<string, string | Buffer> = { ".DS_Store": "junk" };
+  for (const [file, contents] of Object.entries(helloSketch("ZipBot", greeting))) {
+    files[`ZipBot/${file}`] = contents;
+  }
+  Object.assign(files, {
+    "ZipBot/examples/Blink/Blink.ino": '#error "an example is not part of the sketch"\n',
+    "ZipBot/build/generated.h": "// build output",
+    "ZipBot/.DS_Store": "junk",
+    "ZipBot/photo.png": "not a source",
+    "__MACOSX/ZipBot/._ZipBot.ino": "resource fork",
+    "__MACOSX/ZipBot/src/._greeting.h": "resource fork",
+  });
+  const zip = await makeZip("ZipBot.zip", files);
+  await openSim(page);
+  failOnDialog(page);
+  await uploadZip(page, zip);
+  await expect(page.locator("#fileTabScroll .file-tab.active")).toHaveText(/ZipBot\.ino$/);
+  // Like a folder's: an .ino in a subfolder is shown, and Arduino ignores it
+  expect((await tabNames(page)).sort()).toEqual(
+    ["ZipBot.ino", "examples/Blink/Blink.ino", "src/greeting.h"].sort(),
+  );
+
+  await page.locator("#runButton").click();
+  await expect(page.locator("#outputContent")).toContainText("Compile successful", {
+    timeout: 120_000,
+  });
+  await expect(page.locator("#serialMonitor")).toContainText(greeting, { timeout: 30_000 });
+});
+
+// With its files at its top, a .zip's name stands for the folder's: it
+// picks the main .ino among several, less the " (1)" of a second download
+test("a .zip's name stands for the folder's", async ({ page }) => {
+  const zip = await makeZip("TwoTop (1).zip", { "TwoTop.ino": "", "helper.ino": "" });
+  await openSim(page);
+  failOnDialog(page);
+  await uploadZip(page, zip);
+  await expect(page.locator("#fileTabScroll .file-tab.active")).toHaveText(/TwoTop\.ino$/);
+});
+
+test("a .zip that is no sketch, or no .zip at all, is refused", async ({ page }) => {
+  await openSim(page);
+  const before = await tabNames(page);
+  const broken = path.join(tmp, "Broken.zip");
+  fs.writeFileSync(broken, "not a zip at all");
+  for (const [file, message] of [
+    [await makeZip("NoIno.zip", { "notes.md": "# hi" }), /^That zip file is not an Arduino sketch\. There is no \.ino file at the top/],
+    [broken, /^The zip file could not be read, so the project is unchanged\./],
+  ] as const) {
+    const dialog = page.waitForEvent("dialog");
+    await uploadZip(page, file);
+    const alert = await dialog;
+    expect(alert.message()).toMatch(message);
+    await alert.accept();
+    expect(await tabNames(page)).toEqual(before);
+  }
+});
+
+test("a dropped .zip loads too", async ({ page }) => {
+  const zip = await makeZip("DropZipBot.zip", helloSketch("DropZipBot", "hi"));
+  await openSim(page);
+  failOnDialog(page);
+  await drop(page, [zip]);
+  await expect(page.locator("#fileTabScroll .file-tab.active")).toHaveText(/DropZipBot\.ino$/);
+  expect((await tabNames(page)).sort()).toEqual(["DropZipBot.ino", "src/greeting.h"]);
 });
 
 // Which compile service the page uses depends on where it is served from: the
