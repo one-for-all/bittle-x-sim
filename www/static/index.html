@@ -28,14 +28,6 @@
                 font-family:
                     -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
             }
-            /* Project buttons wait while an uploaded folder loads (upload.ts) */
-            button:disabled {
-                opacity: 0.5;
-                cursor: not-allowed;
-            }
-            body.project-loading {
-                cursor: progress;
-            }
         </style>
     </head>
     <body>
@@ -63,7 +55,7 @@
                 >
                     ⬆︎
                 </button>
-                <!-- What the upload button opens; upload.ts reads the folder -->
+                <!-- What the upload button opens; chimpanzee-ui's upload.ts reads the folder -->
                 <input id="uploadInput" type="file" webkitdirectory multiple hidden />
                 <button
                     class="project-sidebar-button"

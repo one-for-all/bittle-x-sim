@@ -5,6 +5,7 @@
 // and did nothing until the download finished. Nothing else may import
 // bittle-x or gorilla-physics-ui other than as types or dynamically.
 import type { Simulator } from "gorilla-physics-ui";
+import type { SimulatorHybrid } from "chimpanzee-ui";
 
 let _simulator: Simulator | null = null;
 let setReady!: (sim: Simulator) => void;
@@ -60,16 +61,19 @@ export function getSimulator(): Simulator | null {
   return _simulator;
 }
 
-/// Reset the simulator and controller, once the simulator has loaded: a
-/// compile can finish before it has
+// The pose the robot powers on in
+export function setPowerOnPose(hybrid: SimulatorHybrid) {
+  const targets = [135, 190, 190, 80, 80, 190, 80, 80, 190];
+  for (let i = 0; i < targets.length; i++) {
+    hybrid.set_joint_q?.(i + 1, targets[i] * (Math.PI / 180)); // skip first floating joint
+  }
+}
+
+/// Reset the simulator and run a freshly compiled sketch, once the simulator
+/// has loaded: a compile can finish before it has
 export async function reset_simulator(ino_bin: Uint8Array, symbols: string) {
   const simulator = await simulatorReady;
   simulator.hybrid.reset();
-
-  // Initial pose
-  let targets = [135, 190, 190, 80, 80, 190, 80, 80, 190];
-  for (let i = 0; i < targets.length; i++) {
-    simulator.hybrid.set_joint_q(i + 1, targets[i] * (Math.PI / 180)); // skip first floating joint
-  }
+  setPowerOnPose(simulator.hybrid);
   simulator.hybrid.reboot_esp32_controller(0, ino_bin, symbols);
 }
