@@ -36,6 +36,11 @@ pub struct BittleXEsp32Controller {
     /// How the IMU moved at the previous step. `None` until there is one.
     imu_track: Option<ImuTrack>,
 
+    /// The ROM's and the bootloader's symbols, which every app's go on top
+    /// of. An upload replaces the app's own outright: the old app's names
+    /// would stay on addresses where the new one has other code.
+    board_symbols: Symbols,
+
     uart_payload: VecDeque<u8>, // data pending to be fed into esp32 uart0
 }
 
@@ -50,7 +55,18 @@ pub(crate) fn bittle_servo() -> PetoiP1L {
         0.45,      // effective stall torque, N m
         30.,       // no-load angular speed, rad/s
         1.5625e-4, // motor inertia reflected at the output, kg m²
-        8e-3,      // gear friction, N m
+        // Gear-train friction at the output, N m, the same powered or limp:
+        // the coreless motor's own friction, multiplied up through the
+        // gearbox. A small DC motor draws some 5-10% of its stall current
+        // running free, and that is the friction it is overcoming, so 3e-2
+        // is ~7% of the stall torque above. It is what holds a limp leg: at
+        // the 8e-3 this was, upstream OpenCat's legs, switched off after
+        // `d`, folded 150-200 degrees under the robot's weight in a fraction
+        // of a second, and the next command slammed them back and flipped
+        // the robot. Powered, it sticks within ~1.5 degrees of the command
+        // (friction x ramp / stall torque), about a plastic gear train's
+        // backlash.
+        3e-2,
     );
     PetoiP1L::with_params(params, 22.5_f64.to_radians())
 }
@@ -189,7 +205,9 @@ fn imu_motion(
 
 impl BittleXEsp32Controller {
     pub async fn new() -> Self {
-        let mut symbols = Symbols::new(); // symbols for printing
+        // symbols for printing: the board's, then the app's on top
+        let mut board_symbols = Symbols::new();
+        let app_symbols: String;
 
         let rom1_data: Vec<u8>;
         let rom0_data: Vec<u8>;
@@ -205,15 +223,15 @@ impl BittleXEsp32Controller {
 
             rom1_data = fs::read("rom/wokwi/rom1.bin").unwrap();
             rom0_data = fs::read("rom/wokwi/rom0.bin").unwrap();
-            symbols.add(&read_file("rom/symbols.txt"));
+            board_symbols.add(&read_file("rom/symbols.txt"));
 
             bootloader_data =
                 fs::read("OpenCatEsp32/build/OpenCatEsp32.ino.bootloader.bin").unwrap();
             partition_table_data =
                 fs::read("OpenCatEsp32/build/OpenCatEsp32.ino.partitions.bin").unwrap();
             app_data = fs::read("OpenCatEsp32/build/OpenCatEsp32.ino.bin").unwrap();
-            symbols.add(&read_file("OpenCatEsp32/build/symbols.txt"));
-            symbols.add(&read_file("OpenCatEsp32/bootloader_symbols.txt"));
+            app_symbols = read_file("OpenCatEsp32/build/symbols.txt");
+            board_symbols.add(&read_file("OpenCatEsp32/bootloader_symbols.txt"));
         }
 
         #[cfg(target_arch = "wasm32")]
@@ -223,16 +241,18 @@ impl BittleXEsp32Controller {
 
             rom1_data = read_web_file_bytes("rom/wokwi/rom1.bin").await;
             rom0_data = read_web_file_bytes("rom/wokwi/rom0.bin").await;
-            symbols.add(&read_web_file("rom/symbols.txt").await);
+            board_symbols.add(&read_web_file("rom/symbols.txt").await);
 
             bootloader_data =
                 read_web_file_bytes("OpenCatEsp32/build/OpenCatEsp32.ino.bootloader.bin").await;
             partition_table_data =
                 read_web_file_bytes("OpenCatEsp32/build/OpenCatEsp32.ino.partitions.bin").await;
             app_data = read_web_file_bytes("OpenCatEsp32/build/OpenCatEsp32.ino.bin").await;
-            symbols.add(&read_web_file("OpenCatEsp32/build/symbols.txt").await);
-            symbols.add(&read_web_file("OpenCatEsp32/bootloader_symbols.txt").await);
+            app_symbols = read_web_file("OpenCatEsp32/build/symbols.txt").await;
+            board_symbols.add(&read_web_file("OpenCatEsp32/bootloader_symbols.txt").await);
         }
+        let mut symbols = board_symbols.clone();
+        symbols.add(&app_symbols);
 
         let mut esp32 = ESP32::new(
             rom1_data,
@@ -251,6 +271,7 @@ impl BittleXEsp32Controller {
             imu,
             imu_track: None,
             uart_payload: VecDeque::new(),
+            board_symbols,
         }
     }
 
@@ -334,7 +355,9 @@ impl ArticulatedController for BittleXEsp32Controller {
     }
 
     fn reboot_esp32(&mut self, app_bin: Vec<u8>, new_symbols: &str) {
-        let mut symbols = self.esp32.symbols.clone();
+        // The new app's symbols replace the old one's, which named other code
+        // at the same addresses
+        let mut symbols = self.board_symbols.clone();
         symbols.add(new_symbols);
 
         // An upload replaces the app and nothing else: the IMU and the

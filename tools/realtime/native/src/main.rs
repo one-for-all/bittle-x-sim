@@ -54,8 +54,22 @@ fn main() {
     let mut meshes = URDFMeshes::empty();
     let mut state = builder::build_bittle_x(&mut meshes, &urdf);
 
-    let controller =
+    let mut controller =
         futures::executor::block_on(control::BittleXEsp32Controller::new());
+    // SEED=<n>: the emulated hardware RNG (esp_random) repeats the same
+    // numbers, so a run can be repeated. Unseeded it draws from the host, and
+    // firmware that randomizes (upstream shifts every static posture by up to
+    // 3 degrees, and mirrors some skills at random) differs run to run.
+    // REFLASH=<dir>: as the page's Compile does, upload the app in <dir>
+    // (OpenCatEsp32.ino.bin and symbols.txt) onto the board before it starts
+    if let Ok(dir) = std::env::var("REFLASH") {
+        let app = std::fs::read(format!("{dir}/OpenCatEsp32.ino.bin")).unwrap();
+        let symbols = std::fs::read_to_string(format!("{dir}/symbols.txt")).unwrap();
+        controller.reboot_esp32(app, &symbols);
+    }
+    if let Ok(seed) = std::env::var("SEED") {
+        controller.esp32.seed_rng(seed.parse().unwrap());
+    }
     state.set_controller(0, controller);
     if std::env::var("NOCAN").is_err() {
         let can = can::build_beverage_can(&vector![0.2, 0.1, 0.]);
@@ -97,6 +111,17 @@ fn main() {
     let uart_live = std::env::var("UART_LIVE").is_ok();
     let mut uart_seen = 0;
 
+    // LOWEST=1: after each command, the lowest the body's top pointed (the
+    // world z of its up axis, as the page's upstream test samples it) until
+    // the next command or the end
+    let lowest_on = std::env::var("LOWEST").is_ok();
+    let mut lowest: Option<(String, Float, Float)> = None; // command, its time, lowest up.z
+    let report_lowest = |l: &Option<(String, Float, Float)>| {
+        if let Some((cmd, at, up)) = l {
+            println!("lowest {cmd:<8} at t={at:6.2}  up.z={up:+.3}");
+        }
+    };
+
     let start = Instant::now();
     let mut wstart = Instant::now();
     let mut next_cmd = 0;
@@ -104,6 +129,10 @@ fn main() {
         let t = s as Float * dt;
         while next_cmd < cmds.len() && t >= cmds[next_cmd].0 {
             let cmd = &cmds[next_cmd].1;
+            if lowest_on {
+                report_lowest(&lowest);
+                lowest = Some((cmd.clone(), t, 1.));
+            }
             if let Some(degrees) = cmd.strip_prefix("@tip") {
                 let degrees: Float = degrees.parse().unwrap();
                 builder::tip_over(&mut state, degrees.to_radians());
@@ -114,6 +143,10 @@ fn main() {
             next_cmd += 1;
         }
         state.step(dt, &input);
+        if let Some((_, _, up)) = lowest.as_mut() {
+            let z = (state.articulated[0].bodies[0].pose.rotation * Vector3::z()).z;
+            *up = up.min(z);
+        }
         if let Some(every) = trace_every {
             if (s + 1) % every == 0 {
                 // Where the body's top (z), head (-y) and left side (+x) point,
@@ -177,6 +210,7 @@ fn main() {
             wstart = Instant::now();
         }
     }
+    report_lowest(&lowest);
     let wall = start.elapsed().as_secs_f64();
     println!(
         "TOTAL sim {:.2}s wall {:.2}s realtime {:.3}",

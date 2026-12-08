@@ -6,7 +6,7 @@ use gorilla_physics::{
         mesh::URDFMeshes,
         rigid::helper::{build_joint, build_rigid},
     },
-    joint::{Joint, JointPosition, JointVelocity},
+    joint::{Joint, JointPosition, JointVelocity, constraint::RangeConstraint},
     na::{Isometry3, Translation3, UnitQuaternion, Vector3, vector},
     spatial::{pose::Pose, spatial_vector::SpatialVector, transform::Transform3D},
     types::Float,
@@ -205,6 +205,33 @@ pub fn build_bittle_x(meshes: &mut URDFMeshes, urdf: &Robot) -> Hybrid {
             lb_shank_joint,
         ],
     );
+
+    // A P1L turns through 270 degrees between end stops, and the joints are
+    // measured in the servo's own angle, so each servo joint stops at 0 and
+    // 270. Powered, the firmware never asks for more; limp, a leg the body's
+    // weight back-drives would otherwise swing on past them.
+    let servo_travel = bittle_servo().params.angle_max;
+    articulated.add_range_constraints(
+        [
+            head_frame,
+            lf_leg_frame,
+            lf_shank_frame,
+            rf_leg_frame,
+            rf_shank_frame,
+            rb_leg_frame,
+            rb_shank_frame,
+            lb_leg_frame,
+            lb_shank_frame,
+        ]
+        .iter()
+        .map(|frame| RangeConstraint::new(frame, 0., servo_travel))
+        .collect(),
+    );
+    // The legs collide with the body, the head and each other, as the real
+    // parts do: without it a leg the servos let go of folded straight through
+    // the chassis (upstream OpenCat switches them off after `d`), and the next
+    // command swung it back out through the body.
+    articulated.self_collision = true;
 
     articulated.show_visual = false;
     state.add_articulated(articulated);

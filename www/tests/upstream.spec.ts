@@ -219,41 +219,58 @@ test("upstream OpenCatEsp32 compiles, boots and runs its skills", async ({ page 
       .toContain(skill.slice(1));
     await page.waitForTimeout(8_000);
     const reply = (await serial(page)).slice(mark).replace(/\r/g, "");
-    const lowest = await takeLowestUp(page);
+    const { lowest, maxRoll, now } = await takeUpright(page);
     console.log(
       `${skill.padEnd(9)} answered in ${elapsed()}  lowest up.z ${lowest.toFixed(2)}  ` +
+        `max roll ${maxRoll.toFixed(0)}°  up.z now ${now.toFixed(2)}  ` +
         JSON.stringify(reply.split("\n").filter((l) => l && !l.startsWith("[")).join(" | ").slice(0, 100)),
     );
     expect(reply, `${skill}: the firmware saw the robot fall`).not.toContain("Fall over");
     expect(reply, `${skill}: the firmware saw the robot dropped`).not.toMatch(/^dropped/m);
-    // Sitting tilts the body some 30 degrees: up.z 0.87
-    expect(lowest, `${skill}: the robot tipped over`).toBeGreaterThan(0.7);
+    if (skill === "kjmp") {
+      // A jump rears the head up 50-65 degrees as it pushes off -- more tilt
+      // than any pose -- so for it the check is that it did not go over: never
+      // past on its back or onto a side, and back on its feet once landed
+      expect(lowest, "kjmp: the robot went over onto its back").toBeGreaterThan(0);
+      expect(maxRoll, "kjmp: the robot rolled onto its side").toBeLessThan(45);
+      expect(now, "kjmp: the robot did not land upright").toBeGreaterThan(0.95);
+    } else {
+      // Sitting tilts the body some 30 degrees: up.z 0.87
+      expect(lowest, `${skill}: the robot tipped over`).toBeGreaterThan(0.7);
+    }
   }
   expect(errors, "console errors").toEqual([]);
 });
 
-// The lowest the body's top has pointed since the last call -- the world z of
-// its up axis, 1 upright, 0 on its side, -1 on its back -- sampled in the
-// page on every frame. The floating joint's q leads with its rotation from
-// the spawn pose as a quaternion (i, j, k, w); the spawn pose only turns the
-// robot about z, so the body's up axis is that rotation's.
+// How the body has stood since the last call, sampled in the page on every
+// frame: the lowest its top has pointed -- the world z of its up axis, 1
+// upright, 0 on its side, -1 on its back -- the most it has rolled about its
+// long axis, in degrees, and where its top points now. The floating joint's q
+// leads with its rotation from the spawn pose as a quaternion (i, j, k, w);
+// the spawn pose only turns the robot about z, so the world z of each body
+// axis is that rotation's: up (body z) 1 - 2(i^2 + j^2), and the left side
+// (body x), whose elevation is the roll, 2(ik - wj).
 async function startUprightSampler(page: Page) {
   await page.evaluate(() => {
     const w = window as any;
-    w.lowestUp = 1;
+    w.upright = { lowest: 1, maxRoll: 0 };
     const sample = () => {
       const q: Float32Array = w.bittleTestSimulator.hybrid.joint_q();
-      w.lowestUp = Math.min(w.lowestUp, 1 - 2 * (q[0] * q[0] + q[1] * q[1]));
+      const [i, j, k, r] = [q[0], q[1], q[2], q[3]];
+      w.upright.lowest = Math.min(w.upright.lowest, 1 - 2 * (i * i + j * j));
+      const roll = (Math.asin(Math.max(-1, Math.min(1, 2 * (i * k - r * j)))) * 180) / Math.PI;
+      w.upright.maxRoll = Math.max(w.upright.maxRoll, Math.abs(roll));
       requestAnimationFrame(sample);
     };
     requestAnimationFrame(sample);
   });
 }
-async function takeLowestUp(page: Page): Promise<number> {
+async function takeUpright(page: Page): Promise<{ lowest: number; maxRoll: number; now: number }> {
   return page.evaluate(() => {
     const w = window as any;
-    const lowest = w.lowestUp;
-    w.lowestUp = 1;
-    return lowest;
+    const q: Float32Array = w.bittleTestSimulator.hybrid.joint_q();
+    const taken = { ...w.upright, now: 1 - 2 * (q[0] * q[0] + q[1] * q[1]) };
+    w.upright = { lowest: 1, maxRoll: 0 };
+    return taken;
   });
 }
