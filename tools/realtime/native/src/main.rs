@@ -11,7 +11,11 @@
 //! Env: QUIET=1 (totals only), UART=1 (print the console), NOCAN=1,
 //!      TRACE=1 (body attitude every half second; TRACE=<seconds> for another
 //!      period; JOINTS=1 adds the joint angles, UART_LIVE=1 the console as it
-//!      comes), SLOPE=<roll>,<pitch> (tilted ground, degrees), STATIC_DIR=<dir> (images from there instead of www/static).
+//!      comes), SLOPE=<roll>,<pitch> (tilted ground, degrees), STATIC_DIR=<dir> (images from there instead of www/static),
+//!      REFLASH=<dir> (upload the app in <dir>, OpenCatEsp32.ino.bin and
+//!      symbols.txt, as the page's Compile does), SEED=<n> (seed the emulated
+//!      esp_random, so a run repeats), LOWEST=1 (after each command, the lowest
+//!      the body's top pointed until the next one).
 #![allow(dead_code, unused_imports)]
 
 #[path = "../../../../src/can.rs"]
