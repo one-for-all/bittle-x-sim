@@ -82,10 +82,13 @@ async function upload(page: Page, dir: string) {
 async function expectRefused(page: Page, dir: string, message: RegExp) {
   const before = await tabNames(page);
   const dialog = page.waitForEvent("dialog");
-  await upload(page, dir);
+  // The alert can come inside the change event, which holds setInputFiles up
+  // until it is answered: start the upload, answer the alert, then await it
+  const uploaded = upload(page, dir);
   const alert = await dialog;
   expect(alert.message()).toMatch(message);
   await alert.accept();
+  await uploaded;
   expect(await tabNames(page)).toEqual(before);
 }
 
