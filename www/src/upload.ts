@@ -1,15 +1,30 @@
-import { openFile } from "./editor";
+import { closeFile, openFile } from "./editor";
 import { FileEntry, findMainIno, replaceFiles } from "./files";
 import { renderExplorer } from "./explorer";
 import { renderFileBar } from "./filebar";
 
-// Files we load from an uploaded folder, and the editor language for each
+// Files we load from an uploaded folder, and the editor language for each:
+// what arduino-cli builds into a sketch (from its top level and src/,
+// checked against the compile service), plus notes to read. It never copies
+// .hxx or .inl to the build, so those could not be #included anyway. Sketch
+// metadata (sketch.yaml, sketch.json) is left behind: it names a board and a
+// port, and here the board is always the Bittle's, so a file that looked
+// like it chose one would only mislead.
 const LANGUAGES: Record<string, string> = {
+  // The sketch, and the sources compiled with it
   ino: "cpp",
-  h: "cpp",
-  hpp: "cpp",
   c: "cpp",
   cpp: "cpp",
+  cc: "cpp",
+  cxx: "cpp",
+  s: "plaintext", // assembly; arduino-cli builds .S, not .s
+  // Headers it can include
+  h: "cpp",
+  hh: "cpp",
+  hpp: "cpp",
+  tpp: "cpp",
+  ipp: "cpp",
+  // Notes
   md: "markdown",
   txt: "plaintext",
   properties: "plaintext",
@@ -35,13 +50,14 @@ function projectPath(file: File): string {
   return parts.length > 1 ? parts.slice(1).join("/") : parts[0];
 }
 
+// A dotfile or anything in a dot-folder: .DS_Store, .git/, .vscode/
+function isHidden(path: string): boolean {
+  return path.split("/").some((part) => part.startsWith("."));
+}
+
 function isSkipped(path: string): boolean {
-  const parts = path.split("/");
-  const folders = parts.slice(0, -1);
-  return (
-    parts.some((part) => part.startsWith(".")) ||
-    folders.some((folder) => SKIPPED_FOLDERS.has(folder))
-  );
+  const folders = path.split("/").slice(0, -1);
+  return isHidden(path) || folders.some((folder) => SKIPPED_FOLDERS.has(folder));
 }
 
 // What acts on the project, and so must wait while a folder loads: Compile
@@ -79,9 +95,11 @@ export async function loadProjectFolder(picked: Iterable<File>) {
 async function readProjectFolder(picked: Iterable<File>) {
   const wanted: { path: string; file: File; language: string }[] = [];
   let folder: string | null = null;
+  let empty = true; // nothing in it but hidden files
   for (const file of picked) {
     folder ??= (file.webkitRelativePath || "").split("/")[0] || null;
     const path = projectPath(file);
+    if (!isHidden(path)) empty = false;
     if (isSkipped(path)) continue;
     const language = languageOf(path);
     if (!language || file.size > MAX_FILE_BYTES) continue;
@@ -93,6 +111,17 @@ async function readProjectFolder(picked: Iterable<File>) {
   wanted.forEach(({ path, language }, i) => {
     newFiles[path] = { content: contents[i], language };
   });
+
+  // An empty folder becomes an empty project, to add files to. (A folder
+  // with nothing in it does not even tell us its name: the browser names
+  // the folder only through the paths of its files.)
+  if (empty) {
+    replaceFiles({}, folder);
+    renderExplorer();
+    renderFileBar();
+    closeFile();
+    return;
+  }
 
   // Arduino's rules for which .ino is the sketch (see findMainIno)
   const found = findMainIno(Object.keys(newFiles), folder);
@@ -113,7 +142,8 @@ export function setupUpload() {
     input.click();
   });
   input.addEventListener("change", async () => {
-    if (input.files && input.files.length > 0) {
+    // An empty folder comes as no files at all; it is loaded too
+    if (input.files) {
       await loadProjectFolder(Array.from(input.files));
     }
     input.value = ""; // so choosing the same folder again fires change

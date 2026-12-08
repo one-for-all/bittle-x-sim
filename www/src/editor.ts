@@ -26,6 +26,7 @@ export function openFile(filename: string) {
   }
 
   setCurrentFile(filename);
+  editor.updateOptions({ readOnly: false });
 
   const file = files[filename];
   monaco.editor.setModelLanguage(editor.getModel(), file.language);
@@ -37,6 +38,24 @@ export function openFile(filename: string) {
     scrollLeft: file.scrollLeft || 0,
   });
 
+  renderFileBar();
+  renderExplorer();
+}
+
+// Show no file, e.g. in an empty project: a blank editor that takes no
+// typing, since there is no file for it to go into
+export function closeFile() {
+  if (currentFile && files[currentFile]) {
+    files[currentFile].content = editor.getValue();
+  }
+  setCurrentFile("");
+  editor.setValue("");
+  editor.updateOptions({
+    readOnly: true,
+    // What a keystroke here gets, instead of Monaco's "Cannot edit in
+    // read-only editor"
+    readOnlyMessage: { value: "No file is open. Add one with New File in the project menu (+)." },
+  });
   renderFileBar();
   renderExplorer();
 }

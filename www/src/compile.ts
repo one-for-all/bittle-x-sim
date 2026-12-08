@@ -27,7 +27,12 @@ document.getElementById("runButton").addEventListener("click", async () => {
 // Everything the sketch folder holds besides its main file, which goes
 // separately. Of the .ino files only the sketch's own go: the other
 // top-level ones, which arduino-cli merges after the main file. Arduino
-// ignores those in subfolders.
+// ignores those in subfolders. Nor does sketch metadata go, should someone
+// add a sketch.yaml by hand (uploads leave it out): the board is ours to
+// choose, and one whose default_profile names another board makes
+// arduino-cli build for that one (or fail fetching its core).
+const SKETCH_METADATA = new Set(["sketch.yaml", "sketch.yml", "sketch.json"]);
+
 async function buildZipBuffer(mainIno: string): Promise<ArrayBuffer> {
   const zip = new JSZip();
 
@@ -36,6 +41,7 @@ async function buildZipBuffer(mainIno: string): Promise<ArrayBuffer> {
     (key) =>
       key != "README.md" &&
       key != mainIno &&
+      !SKETCH_METADATA.has(key) &&
       (!key.endsWith(".ino") || sketchInos.has(key)),
   );
 

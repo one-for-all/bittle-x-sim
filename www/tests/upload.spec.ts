@@ -10,7 +10,7 @@ import path from "node:path";
 const OPENCAT = path.resolve(__dirname, "../../OpenCatEsp32");
 const GREETING = "Hello from uploaded folder!";
 // The file types upload.ts loads
-const LOADED = /\.(ino|h|hpp|c|cpp|md|txt|properties)$/i;
+const LOADED = /\.(ino|c|cpp|cc|cxx|s|h|hh|hpp|tpp|ipp|md|txt|properties)$/i;
 
 let tmp: string;
 test.beforeAll(() => {
@@ -138,6 +138,92 @@ test("an uploaded folder replaces the project, compiles and runs", async ({ page
     timeout: 120_000,
   });
   await expect(page.locator("#serialMonitor")).toContainText(GREETING, { timeout: 30_000 });
+});
+
+// Every kind of file arduino-cli builds into a sketch is loaded, and builds:
+// sources in .cc, .cxx and .S, headers in .hh, .tpp and .ipp. Sketch
+// metadata is not: here the board is always the Bittle's, and a sketch.yaml
+// whose default_profile names another one would break the build.
+test("an uploaded folder keeps every file type Arduino builds", async ({ page }) => {
+  const greeting = "Hello from every file type!";
+  const dir = makeFolder("TypesBot", {
+    "TypesBot.ino":
+      '#include "src/t.hh"\n#include "src/t.tpp"\n#include "src/t.ipp"\n' +
+      'int fromCc();\nint fromCxx();\nextern "C" int fromAsm;\n' +
+      "void setup() {\n  Serial.begin(115200);\n" +
+      `  Serial.println(${JSON.stringify(greeting)});\n` +
+      '  Serial.printf("sum=%d\\n", fromHh() + fromTpp() + fromIpp() + fromCc() + fromCxx() + fromAsm);\n' +
+      "}\nvoid loop() { delay(100); }\n",
+    "src/t.hh": "inline int fromHh() { return 1; }\n",
+    "src/t.tpp": "inline int fromTpp() { return 2; }\n",
+    "src/t.ipp": "inline int fromIpp() { return 3; }\n",
+    "src/f.cc": "int fromCc() { return 4; }\n",
+    "src/f.cxx": "int fromCxx() { return 5; }\n",
+    "src/f.S": ".data\n.global fromAsm\n.align 4\nfromAsm: .word 6\n",
+    "sketch.yaml":
+      "profiles:\n  uno:\n    fqbn: arduino:avr:uno\n    platforms:\n      - platform: arduino:avr (1.8.6)\n" +
+      "default_profile: uno\n",
+    // Left out: arduino-cli never copies these to the build
+    "sketch.json": "{}",
+    "src/t.hxx": "",
+    "src/t.inl": "",
+  });
+  await openSim(page);
+  await upload(page, dir);
+  await expect(page.locator("#fileTabScroll .file-tab.active")).toHaveText(/TypesBot\.ino$/);
+  expect((await tabNames(page)).sort()).toEqual(
+    [
+      "TypesBot.ino",
+      "src/f.S",
+      "src/f.cc",
+      "src/f.cxx",
+      "src/t.hh",
+      "src/t.ipp",
+      "src/t.tpp",
+    ].sort(),
+  );
+
+  await page.locator("#runButton").click();
+  await expect(page.locator("#outputContent")).toContainText("Compile successful", {
+    timeout: 120_000,
+  });
+  await expect(page.locator("#serialMonitor")).toContainText(greeting, { timeout: 30_000 });
+  await expect(page.locator("#serialMonitor")).toContainText("sum=21");
+});
+
+// An empty folder -- or one with only hidden files, like the .DS_Store
+// Finder leaves -- becomes an empty project to add files to, not an error
+test("an empty folder becomes an empty project", async ({ page }) => {
+  const empty = path.join(tmp, "EmptyBot");
+  fs.mkdirSync(empty);
+  const finderOnly = makeFolder("FinderBot", { ".DS_Store": "junk" });
+  const editorText = page.locator("#editor .view-lines");
+
+  for (const dir of [empty, finderOnly]) {
+    await openSim(page);
+    page.on("dialog", (dialog) => {
+      throw new Error(`unexpected dialog: ${dialog.message()}`);
+    });
+    await upload(page, dir);
+    await expect(page.locator("#fileTabScroll .file-tab")).toHaveCount(0);
+    await expect(page.locator("#explorerFiles > *")).toHaveCount(0);
+    await expect(editorText).toHaveText("");
+
+    // With no file open the editor takes no typing...
+    await page.locator("#editor").click();
+    await page.keyboard.type("lost");
+    await expect(editorText).toHaveText("");
+    await expect(page.locator("#editor")).toContainText("No file is open. Add one with New File");
+
+    // ...and a new file can be added and edited
+    await page.locator("#projectDialogButton").click();
+    await page.locator("#newFileBtn").click();
+    await expect(page.locator("#fileTabScroll .file-tab.active")).toHaveText(/untitled$/);
+    await page.locator("#editor").click();
+    await page.keyboard.type("kept");
+    await expect(editorText).toHaveText("kept");
+    page.removeAllListeners("dialog");
+  }
 });
 
 // Which compile service the page uses depends on where it is served from: the
