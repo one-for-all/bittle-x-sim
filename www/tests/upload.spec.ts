@@ -276,6 +276,37 @@ test("a folder dialog that gives no files leaves the project as it was", async (
   await expectRefused(page, empty, /gave the page no files, so the project is unchanged.*drag the folder onto this page/s);
 });
 
+// DuckDuckGo for Mac's folder dialog can't choose a folder: Open goes into
+// it, and only files in it can be chosen, which come without the folder they
+// were in. Those used to replace the project with the .ino alone, without
+// src/, so it could not compile; now the project is left as it was.
+test("files chosen in the folder dialog leave the project as it was", async ({ page }) => {
+  const dir = makeFolder("PickedBot", { "PickedBot.ino": "void setup() {}\nvoid loop() {}\n", "notes.txt": "" });
+  await openSim(page);
+  const before = await tabNames(page);
+  // What WebKit (DuckDuckGo's engine) gives the page for files chosen in a
+  // folder dialog: the files, with no webkitRelativePath. Chrome's own file
+  // input ignores files given to a folder input, so they are put there here.
+  const files = ["PickedBot.ino", "notes.txt"].map((name) => ({
+    name,
+    text: fs.readFileSync(path.join(dir, name), "utf8"),
+  }));
+  const dialog = page.waitForEvent("dialog");
+  // The alert comes inside the change event, which holds evaluate up
+  const picked = page.evaluate((files) => {
+    const chosen = new DataTransfer();
+    for (const { name, text } of files) chosen.items.add(new File([text], name));
+    const input = document.getElementById("uploadInput") as HTMLInputElement;
+    input.files = chosen.files;
+    input.dispatchEvent(new Event("change"));
+  }, files);
+  const alert = await dialog;
+  expect(alert.message()).toMatch(/chose files, not a folder, so the project is unchanged.*Drag the sketch's folder onto this page.*Zip file/s);
+  await alert.accept();
+  await picked;
+  expect(await tabNames(page)).toEqual(before);
+});
+
 // ── Drag and drop ──────────────────────────────────────────────────────
 //
 // Chrome's own drag input (DevTools protocol), so the page gets what a drop
