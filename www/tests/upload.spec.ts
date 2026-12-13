@@ -266,10 +266,46 @@ test("a folder with only hidden files becomes an empty project", async ({ page }
   await expectEmptyProject(page);
 });
 
-// The folder dialog gives no files for an empty folder -- and, in some
-// versions of Safari, for a file chosen in it. That used to wipe the project
-// for an empty one; now it is left as it was, with a word on what to do.
-test("a folder dialog that gives no files leaves the project as it was", async ({ page }) => {
+// Cancel in Chrome's "Upload N files to this site?" confirmation, after a
+// folder is chosen, gives the page no files, as an empty folder does. Chrome
+// and the browsers built on it are let be: it is almost always a Cancel.
+test("in Chrome, a folder dialog that gives no files leaves the project alone without an alert", async ({ page }) => {
+  await openSim(page);
+  const before = await tabNames(page);
+  const editorText = page.locator("#editor .view-lines");
+  const edit = "keepThisEditAfterCancel";
+  await editorText.click();
+  await page.keyboard.insertText(edit);
+  await expect(editorText).toContainText(edit);
+
+  const alerts: string[] = [];
+  page.on("dialog", async (dialog) => {
+    alerts.push(dialog.message());
+    await dialog.dismiss();
+  });
+  await page.locator("#uploadInput").dispatchEvent("change");
+
+  expect(alerts).toEqual([]);
+  expect(await tabNames(page)).toEqual(before);
+  await expect(editorText).toContainText(edit);
+
+  const dir = makeFolder("RetryBot", { "RetryBot.ino": "void setup() {}\nvoid loop() {}\n" });
+  await page.locator("#uploadButton").click();
+  const chooser = page.waitForEvent("filechooser");
+  await page.locator("#uploadFolderOption").click();
+  await (await chooser).setFiles(dir);
+  await expect(page.locator("#fileTabScroll .file-tab.active")).toHaveText(/RetryBot\.ino$/);
+  expect(alerts).toEqual([]);
+});
+
+// Safari and DuckDuckGo for Mac have no upload confirmation to cancel, so no
+// files there is an empty folder or, in some Safari versions, a file chosen in
+// the folder dialog: the project is left as it was, with a word on what to do.
+test("elsewhere, a folder dialog that gives no files leaves the project and says why", async ({ page }) => {
+  // Only Chrome and the browsers built on it have navigator.userAgentData
+  await page.addInitScript(() => {
+    delete (Navigator.prototype as { userAgentData?: unknown }).userAgentData;
+  });
   const empty = path.join(tmp, "EmptyBot");
   fs.mkdirSync(empty);
   await openSim(page);
